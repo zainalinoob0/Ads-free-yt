@@ -1,0 +1,247 @@
+package com.example.streamforge.net
+
+import android.content.Context
+import com.example.streamforge.model.AdBlockEvent
+import com.example.streamforge.model.AdBlockStats
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Network-layer ad & tracker filter running as a single OkHttp Interceptor.
+ * Combines bundled assets/adblock_hosts.txt, user custom rules, and plugin regex rules.
+ */
+class AdBlockInterceptor(context: Context) : Interceptor {
+
+    private val blockedHosts = HashSet<String>(256)
+    private val customHosts = CopyOnWriteArrayList<String>()
+    private val pluginRegexRules = CopyOnWriteArrayList<Pair<String, Regex>>()
+    private val userRegexRules = CopyOnWriteArrayList<Pair<String, Regex>>()
+
+    private val enabled = AtomicBoolean(true)
+    private val htmlStripEnabled = AtomicBoolean(true)
+    private val blockedCounter = AtomicInteger(0)
+    private val allowedCounter = AtomicInteger(0)
+
+    private val _stats = MutableStateFlow(AdBlockStats())
+    val stats: StateFlow<AdBlockStats> = _stats.asStateFlow()
+
+    private val _customRules = MutableStateFlow<List<String>>(emptyList())
+    val customRules: StateFlow<List<String>> = _customRules.asStateFlow()
+
+    private val _sampleHosts = MutableStateFlow<List<String>>(emptyList())
+    val sampleHosts: StateFlow<List<String>> = _sampleHosts.asStateFlow()
+
+    private val adScriptTagRegex = Regex(
+        pattern = """<script\b[^>]*\bsrc\s*=\s*["'][^"']*(?:ad[s._/-]|doubleclick|googlesyndication|pagead|analytics|tracker)[^"']*["'][^>]*>\s*</script>""",
+        options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    init {
+        loadBundledHostList(context)
+    }
+
+    private fun loadBundledHostList(context: Context) {
+        val loaded = mutableListOf<String>()
+        runCatching {
+            context.assets.open("adblock_hosts.txt").bufferedReader().useLines { lines ->
+                lines.forEach { raw ->
+                    val line = raw.substringBefore('#').trim().lowercase()
+                    if (line.isEmpty()) return@forEach
+                    val parts = line.split(Regex("\\s+"))
+                    val host = when {
+                        parts.size >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1") -> parts[1]
+                        else -> parts[0]
+                    }
+                    if (host.contains('.') && host != "localhost") {
+                        if (blockedHosts.add(host)) {
+                            loaded.add(host)
+                        }
+                    }
+                }
+            }
+        }
+        _sampleHosts.value = loaded.sorted()
+        publishStats(event = null)
+    }
+
+    fun setEnabled(isEnabled: Boolean) {
+        enabled.set(isEnabled)
+        publishStats(event = null)
+    }
+
+    fun setHtmlStripEnabled(isEnabled: Boolean) {
+        htmlStripEnabled.set(isEnabled)
+        publishStats(event = null)
+    }
+
+    fun setPluginRegexRules(patterns: List<String>) {
+        pluginRegexRules.clear()
+        patterns.forEach { pattern ->
+            runCatching {
+                pluginRegexRules.add(pattern to Regex(pattern, RegexOption.IGNORE_CASE))
+            }
+        }
+        publishStats(event = null)
+    }
+
+    fun addCustomRule(rawRule: String): Boolean {
+        val trimmed = rawRule.trim()
+        if (trimmed.isEmpty()) return false
+        if (_customRules.value.contains(trimmed)) return false
+
+        val isRegex = trimmed.startsWith("re:", ignoreCase = true) ||
+            trimmed.contains('*') ||
+            trimmed.contains('^') ||
+            trimmed.contains('/')
+
+        if (isRegex) {
+            val expr = if (trimmed.startsWith("re:", ignoreCase = true)) {
+                trimmed.substring(3)
+            } else {
+                trimmed
+            }
+            val compiled = runCatching { Regex(expr, RegexOption.IGNORE_CASE) }.getOrNull() ?: return false
+            userRegexRules.add(trimmed to compiled)
+        } else {
+            customHosts.add(trimmed.lowercase())
+        }
+        _customRules.update { it + trimmed }
+        publishStats(event = null)
+        return true
+    }
+
+    fun removeCustomRule(rule: String) {
+        customHosts.remove(rule.lowercase())
+        userRegexRules.removeAll { it.first == rule }
+        _customRules.update { list -> list.filterNot { it == rule } }
+        publishStats(event = null)
+    }
+
+    fun clearLogs() {
+        blockedCounter.set(0)
+        allowedCounter.set(0)
+        _stats.update { it.copy(blockedCount = 0, allowedCount = 0, recentEvents = emptyList()) }
+    }
+
+    /**
+     * Checks a URL without making a network request. Useful for live rule testing in UI.
+     */
+    fun inspectUrl(url: String): Pair<Boolean, String?> {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false to null
+        val host = parsed.host.lowercase()
+        val fullUrl = parsed.toString()
+
+        if (isHostBlocked(host, blockedHosts)) {
+            return true to "Host blocklist match ($host)"
+        }
+        if (isHostBlocked(host, customHosts.toSet())) {
+            return true to "Custom host rule ($host)"
+        }
+        for ((pattern, regex) in userRegexRules) {
+            if (regex.containsMatchIn(fullUrl)) {
+                return true to "Custom regex: $pattern"
+            }
+        }
+        for ((pattern, regex) in pluginRegexRules) {
+            if (regex.containsMatchIn(fullUrl)) {
+                return true to "Plugin filter: $pattern"
+            }
+        }
+        return false to null
+    }
+
+    private fun isHostBlocked(host: String, hostSet: Set<String>): Boolean {
+        if (host in hostSet) return true
+        var idx = host.indexOf('.')
+        while (idx != -1 && idx + 1 < host.length) {
+            val parent = host.substring(idx + 1)
+            if (parent in hostSet) return true
+            idx = host.indexOf('.', idx + 1)
+        }
+        return false
+    }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val urlString = request.url.toString()
+        val host = request.url.host.lowercase()
+
+        if (enabled.get()) {
+            val (blocked, reason) = inspectUrl(urlString)
+            if (blocked) {
+                blockedCounter.incrementAndGet()
+                publishStats(
+                    AdBlockEvent(
+                        url = urlString,
+                        host = host,
+                        reason = reason ?: "Blocked rule",
+                        blocked = true,
+                    ),
+                )
+                return Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(204)
+                    .message("Blocked by StreamForge AdBlock")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+        }
+
+        val response = chain.proceed(request)
+        allowedCounter.incrementAndGet()
+        publishStats(
+            AdBlockEvent(
+                url = urlString,
+                host = host,
+                reason = if (enabled.get()) "Allowed" else "AdBlock paused",
+                blocked = false,
+            ),
+        )
+
+        val contentType = response.header("Content-Type").orEmpty()
+        if (enabled.get() && htmlStripEnabled.get() && contentType.contains("text/html", ignoreCase = true)) {
+            val body = response.body ?: return response
+            val contentLength = body.contentLength()
+            if (contentLength in -1L..2_000_000L) {
+                val originalHtml = body.string()
+                val sanitizedHtml = adScriptTagRegex.replace(originalHtml, "")
+                val mediaType = body.contentType() ?: "text/html; charset=utf-8".toMediaType()
+                return response.newBuilder()
+                    .body(sanitizedHtml.toResponseBody(mediaType))
+                    .build()
+            }
+        }
+        return response
+    }
+
+    private fun publishStats(event: AdBlockEvent?) {
+        _stats.update { current ->
+            val updatedEvents = if (event != null) {
+                (listOf(event) + current.recentEvents).take(40)
+            } else {
+                current.recentEvents
+            }
+            current.copy(
+                enabled = enabled.get(),
+                htmlScriptStripEnabled = htmlStripEnabled.get(),
+                loadedHostCount = blockedHosts.size,
+                customRuleCount = customHosts.size + userRegexRules.size + pluginRegexRules.size,
+                blockedCount = blockedCounter.get(),
+                allowedCount = allowedCounter.get(),
+                recentEvents = updatedEvents,
+            )
+        }
+    }
+}

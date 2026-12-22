@@ -1,0 +1,635 @@
+package com.example.streamforge.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.streamforge.model.AdBlockStats
+import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.model.AuthAccount
+import com.example.streamforge.model.CuratedSampleStream
+import com.example.streamforge.model.CustomDownloadSite
+import com.example.streamforge.model.DownloadItem
+import com.example.streamforge.model.DownloadStatus
+import com.example.streamforge.model.HistoryEntry
+import com.example.streamforge.model.PluginInfo
+import com.example.streamforge.model.ToolbarAction
+import com.example.streamforge.model.ToolbarPosition
+import com.example.streamforge.model.TorrentItem
+import com.example.streamforge.ui.HubSubTab
+import com.example.streamforge.ui.MainTab
+import com.example.streamforge.ui.components.EmptyStateCard
+import com.example.streamforge.ui.components.StatusPill
+import com.example.streamforge.ui.components.formatBytes
+import com.example.streamforge.ui.components.formatSpeed
+
+@Composable
+fun HubScreen(
+    selectedSubTab: HubSubTab,
+    pasteInput: String,
+    curatedStreams: List<CuratedSampleStream>,
+    history: List<HistoryEntry>,
+    torrents: List<TorrentItem>,
+    torrentServerRunning: Boolean,
+    torrentServerPort: Int?,
+    plugins: List<PluginInfo>,
+    lastHookLog: String?,
+    downloads: List<DownloadItem>,
+    adBlockStats: AdBlockStats,
+    customRules: List<String>,
+    bundledHosts: List<String>,
+    adTestResult: String?,
+    accounts: List<AuthAccount>,
+    authAccount: AuthAccount?,
+    rssChannelCount: Int,
+    customDownloadSites: List<CustomDownloadSite>,
+    preferences: AppPreferences,
+    onCloseToVideo: () -> Unit,
+    onSelectSubTab: (HubSubTab) -> Unit,
+    onNavigateTab: (MainTab) -> Unit,
+    onPasteInputChange: (String) -> Unit,
+    onSubmitSmartInput: (String) -> Unit,
+    onPlayCurated: (CuratedSampleStream) -> Unit,
+    onDownloadCurated: (CuratedSampleStream) -> Unit,
+    onOpenHistory: (HistoryEntry) -> Unit,
+    onOpenAccountManager: () -> Unit,
+    onAddDownloadSite: (name: String, urlTemplate: String) -> Unit,
+    onRemoveDownloadSite: (String) -> Unit,
+    onOpenDownloadSite: (CustomDownloadSite) -> Unit,
+    onAddMagnet: (String) -> Unit,
+    onImportTorrentFile: (Uri) -> Unit,
+    onStreamTorrent: (TorrentItem) -> Unit,
+    onPauseResumeTorrent: (String) -> Unit,
+    onRemoveTorrent: (String) -> Unit,
+    onLoadDemoWebSeed: () -> Unit,
+    onImportPlugin: (Uri) -> Unit,
+    onInstallSamplePlugin: () -> Unit,
+    onTogglePlugin: (String, Boolean) -> Unit,
+    onRemovePlugin: (String) -> Unit,
+    onEnqueueDownload: (String) -> Unit,
+    onPauseDownload: (String) -> Unit,
+    onResumeDownload: (String) -> Unit,
+    onRemoveDownload: (String) -> Unit,
+    onPlayDownload: (DownloadItem) -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onToggleHtmlStrip: (Boolean) -> Unit,
+    onAddCustomRule: (String) -> Unit,
+    onRemoveCustomRule: (String) -> Unit,
+    onTestAdBlockUrl: (String) -> Unit,
+    onClearAdLogs: () -> Unit,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleSponsorSkip: (Boolean) -> Unit,
+    onTogglePip: (Boolean) -> Unit,
+    onToggleBackgroundPlay: (Boolean) -> Unit,
+    onToggleBlockShorts: (Boolean) -> Unit,
+    onToggleHideShortsNavbar: (Boolean) -> Unit,
+    onToggleHideHomeFeed: (Boolean) -> Unit,
+    onToggleHideRelated: (Boolean) -> Unit,
+    onToggleHideEndScreens: (Boolean) -> Unit,
+    onToggleHideMixPlaylist: (Boolean) -> Unit,
+    onToggleHideCommunityPosts: (Boolean) -> Unit,
+    onToggleHideAskAi: (Boolean) -> Unit,
+    onToggleHideComments: (Boolean) -> Unit,
+    onToggleDisableAutoplay: (Boolean) -> Unit,
+    onToggleDesktopSite: (Boolean) -> Unit,
+    onSetTextZoom: (Int) -> Unit,
+    onSetToolbarPosition: (ToolbarPosition) -> Unit,
+    onToggleToolbarButton: (ToolbarAction) -> Unit,
+    onAddBlockedKeyword: (String) -> Unit,
+    onRemoveBlockedKeyword: (String) -> Unit,
+    onSaveCustomCss: (String) -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit,
+    onClearHistory: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // When Settings is active, show the full-screen clean NouTube-style grouped SettingsHubScreen directly
+    if (selectedSubTab == HubSubTab.SETTINGS) {
+        SettingsHubScreen(
+            preferences = preferences,
+            accounts = accounts,
+            authAccount = authAccount,
+            adBlockedCount = adBlockStats.blockedCount,
+            pluginCount = plugins.size,
+            torrentCount = torrents.size,
+            downloadCount = downloads.size,
+            rssChannelCount = rssChannelCount,
+            customDownloadSites = customDownloadSites,
+            onClose = onCloseToVideo,
+            onOpenAccountManager = onOpenAccountManager,
+            onOpenTool = onSelectSubTab,
+            onAddDownloadSite = onAddDownloadSite,
+            onRemoveDownloadSite = onRemoveDownloadSite,
+            onOpenDownloadSite = onOpenDownloadSite,
+            onToggleDarkTheme = onToggleDarkTheme,
+            onToggleSponsorSkip = onToggleSponsorSkip,
+            onToggleAdBlock = onToggleAdBlock,
+            onToggleBlockShorts = onToggleBlockShorts,
+            onToggleHideShortsNavbar = onToggleHideShortsNavbar,
+            onToggleHideHomeFeed = onToggleHideHomeFeed,
+            onToggleHideRelated = onToggleHideRelated,
+            onToggleHideEndScreens = onToggleHideEndScreens,
+            onToggleHideMixPlaylist = onToggleHideMixPlaylist,
+            onToggleHideCommunityPosts = onToggleHideCommunityPosts,
+            onToggleHideAskAi = onToggleHideAskAi,
+            onToggleHideComments = onToggleHideComments,
+            onToggleDisableAutoplay = onToggleDisableAutoplay,
+            onToggleBackgroundPlay = onToggleBackgroundPlay,
+            onTogglePip = onTogglePip,
+            onToggleDesktopSite = onToggleDesktopSite,
+            onSetTextZoom = onSetTextZoom,
+            onSetToolbarPosition = onSetToolbarPosition,
+            onToggleToolbarButton = onToggleToolbarButton,
+            onAddBlockedKeyword = onAddBlockedKeyword,
+            onRemoveBlockedKeyword = onRemoveBlockedKeyword,
+            onSaveCustomCss = onSaveCustomCss,
+            onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
+            onClearHistory = onClearHistory,
+            modifier = modifier,
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        PrimaryScrollableTabRow(
+            selectedTabIndex = HubSubTab.entries.indexOf(selectedSubTab),
+            edgePadding = 16.dp,
+            containerColor = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.primary,
+        ) {
+            HubSubTab.entries.forEach { tab ->
+                Tab(
+                    selected = selectedSubTab == tab,
+                    onClick = { onSelectSubTab(tab) },
+                    text = { Text(tab.label) },
+                    modifier = Modifier.testTag("hub_tab_${tab.name.lowercase()}"),
+                )
+            }
+        }
+
+        when (selectedSubTab) {
+            HubSubTab.HOME -> HomeScreen(
+                pasteInput = pasteInput,
+                adBlockStats = adBlockStats,
+                activeTorrentCount = torrents.size,
+                torrentServerPort = torrentServerPort,
+                activePluginCount = plugins.count { it.enabled },
+                activeDownloadCount = downloads.size,
+                authAccount = authAccount,
+                accountCount = accounts.size,
+                curatedStreams = curatedStreams,
+                history = history,
+                onPasteInputChange = onPasteInputChange,
+                onSubmitInput = onSubmitSmartInput,
+                onPlayCurated = onPlayCurated,
+                onDownloadCurated = onDownloadCurated,
+                onOpenHistory = onOpenHistory,
+                onClearHistory = onClearHistory,
+                onOpenAccountManager = onOpenAccountManager,
+                onNavigateTab = onNavigateTab,
+                onNavigateHubSub = onSelectSubTab,
+            )
+            HubSubTab.TORRENT -> TorrentScreen(
+                torrents = torrents,
+                serverRunning = torrentServerRunning,
+                serverPort = torrentServerPort,
+                onAddMagnet = onAddMagnet,
+                onImportTorrentFile = onImportTorrentFile,
+                onStreamTorrent = onStreamTorrent,
+                onPauseResume = onPauseResumeTorrent,
+                onRemove = onRemoveTorrent,
+                onLoadDemoWebSeed = onLoadDemoWebSeed,
+            )
+            HubSubTab.PLUGINS -> PluginsSection(
+                plugins = plugins,
+                lastHookLog = lastHookLog,
+                onImportPlugin = onImportPlugin,
+                onInstallSamplePlugin = onInstallSamplePlugin,
+                onTogglePlugin = onTogglePlugin,
+                onRemovePlugin = onRemovePlugin,
+            )
+            HubSubTab.DOWNLOADS -> DownloadsSection(
+                downloads = downloads,
+                onEnqueue = onEnqueueDownload,
+                onPause = onPauseDownload,
+                onResume = onResumeDownload,
+                onRemove = onRemoveDownload,
+                onPlay = onPlayDownload,
+            )
+            HubSubTab.ADBLOCK -> AdBlockSection(
+                stats = adBlockStats,
+                customRules = customRules,
+                bundledHosts = bundledHosts,
+                testResult = adTestResult,
+                onToggleAdBlock = onToggleAdBlock,
+                onToggleHtmlStrip = onToggleHtmlStrip,
+                onAddRule = onAddCustomRule,
+                onRemoveRule = onRemoveCustomRule,
+                onTestUrl = onTestAdBlockUrl,
+                onClearLogs = onClearAdLogs,
+            )
+            HubSubTab.SETTINGS -> Unit
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PluginsSection(
+    plugins: List<PluginInfo>,
+    lastHookLog: String?,
+    onImportPlugin: (Uri) -> Unit,
+    onInstallSamplePlugin: () -> Unit,
+    onTogglePlugin: (String, Boolean) -> Unit,
+    onRemovePlugin: (String) -> Unit,
+) {
+    val pluginPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportPlugin(uri)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Safe declarative mode: .sfplugin ZIPs support manifest.json + rule/JS hooks. Executable .dex, .jar & .so binaries are blocked.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = { pluginPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("plugin_import_button"),
+                ) {
+                    Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import .sfplugin")
+                }
+                OutlinedButton(
+                    onClick = onInstallSamplePlugin,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("plugin_install_sample_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Sample Plugin")
+                }
+            }
+        }
+
+        if (!lastHookLog.isNullOrBlank()) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = lastHookLog,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+        }
+
+        if (plugins.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Filled.Extension,
+                    title = "No plugins installed",
+                    message = "Import a .sfplugin archive or install the built-in CleanStream Shield sample to add custom filter regex rules and plugin:// resolvers.",
+                    accent = MaterialTheme.colorScheme.primary,
+                )
+            }
+        } else {
+            items(plugins, key = { it.id }) { plugin ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${plugin.name} v${plugin.version}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = "by ${plugin.author} • ${plugin.entryFile}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = plugin.enabled,
+                                onCheckedChange = { onTogglePlugin(plugin.id, it) },
+                                modifier = Modifier.testTag("plugin_switch_${plugin.id}"),
+                            )
+                            IconButton(onClick = { onRemovePlugin(plugin.id) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Remove plugin",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (plugin.description.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = plugin.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            plugin.hooks.forEach { hook ->
+                                StatusPill(text = "HOOK: $hook", color = MaterialTheme.colorScheme.primary)
+                            }
+                            StatusPill(
+                                text = "${plugin.blockRules.size} RULES",
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
+                        if (plugin.scriptPreview.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = plugin.scriptPreview,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 5,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsSection(
+    downloads: List<DownloadItem>,
+    onEnqueue: (String) -> Unit,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onPlay: (DownloadItem) -> Unit,
+) {
+    var linkInput by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "Add Download (http://, magnet:, plugin://)",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = linkInput,
+                            onValueChange = { linkInput = it },
+                            singleLine = true,
+                            placeholder = { Text("https://…/video.mp4 or plugin://sample/bbb") },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("download_url_input"),
+                        )
+                        Button(
+                            onClick = {
+                                onEnqueue(linkInput)
+                                linkInput = ""
+                            },
+                            enabled = linkInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(56.dp)
+                                .testTag("download_add_button"),
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = "Queue download")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (downloads.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Filled.Download,
+                    title = "Download queue is empty",
+                    message = "Queue any direct HTTP(S) media file, magnet link, or plugin:// URI from Library, YouTube, or the box above.",
+                    accent = MaterialTheme.colorScheme.error,
+                )
+            }
+        } else {
+            items(downloads, key = { it.id }) { item ->
+                val progress = if (item.totalBytes > 0L) {
+                    (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                val badgeColor = when (item.status) {
+                    DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
+                    DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.secondary
+                    DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusPill(text = item.scheme.name, color = MaterialTheme.colorScheme.primary)
+                                    StatusPill(text = item.status.name, color = badgeColor)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (item.status == DownloadStatus.COMPLETED) {
+                                IconButton(onClick = { onPlay(item) }) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play downloaded file", tint = MaterialTheme.colorScheme.tertiary)
+                                }
+                            } else if (item.status == DownloadStatus.DOWNLOADING) {
+                                IconButton(onClick = { onPause(item.id) }) {
+                                    Icon(Icons.Filled.Pause, contentDescription = "Pause download")
+                                }
+                            } else {
+                                IconButton(onClick = { onResume(item.id) }) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Resume download")
+                                }
+                            }
+                            IconButton(onClick = { onRemove(item.id) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Remove download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = badgeColor,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${formatBytes(item.downloadedBytes)} / ${if (item.totalBytes > 0) formatBytes(item.totalBytes) else "Unknown"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = if (item.speedBytesPerSec > 0) formatSpeed(item.speedBytesPerSec) else if (item.supportsResume) "Resumable" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                            )
+                        }
+                        if (!item.errorMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = item.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

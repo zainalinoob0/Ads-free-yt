@@ -1,0 +1,6 @@
+{
+  "name": "StreamForge",
+  "description": "Unified media hub for torrent and InnerTube streaming, ad blocking, plugins, and downloads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

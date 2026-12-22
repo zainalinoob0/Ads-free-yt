@@ -1,0 +1,429 @@
+package com.example.streamforge.download
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.R
+import com.example.streamforge.model.DownloadItem
+import com.example.streamforge.model.DownloadScheme
+import com.example.streamforge.model.DownloadStatus
+import com.example.streamforge.net.SourceDetector
+import com.example.streamforge.plugins.PluginLoader
+import com.example.streamforge.torrent.TorrentEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Resumable download manager supporting three schemes:
+ * - http(s):// — OkHttp ranged download with .part + .meta persistence (ETag, offset, totalBytes)
+ * - magnet:    — routed into TorrentEngine
+ * - plugin://  — resolved via PluginLoader.onDownload()
+ */
+class DownloadManager(
+    private val context: Context,
+    private val httpClient: OkHttpClient,
+    private val torrentEngine: TorrentEngine,
+    private val pluginLoader: PluginLoader,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
+    val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
+
+    companion object {
+        const val CHANNEL_ID = "streamforge_downloads"
+    }
+
+    init {
+        ensureNotificationChannel()
+        restorePersistedDownloads()
+    }
+
+    fun enqueue(
+        rawUrl: String,
+        title: String? = null,
+        safTreeUri: Uri? = null,
+    ): DownloadItem? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+
+        val scheme = when {
+            trimmed.startsWith("magnet:", ignoreCase = true) -> DownloadScheme.TORRENT
+            trimmed.startsWith("plugin://", ignoreCase = true) -> DownloadScheme.PLUGIN
+            SourceDetector.isSafeWebUrl(trimmed) -> DownloadScheme.HTTP
+            else -> return null
+        }
+
+        val resolvedUrl = when (scheme) {
+            DownloadScheme.PLUGIN -> pluginLoader.onDownload(trimmed) ?: trimmed
+            DownloadScheme.HTTP -> pluginLoader.onResolve(trimmed)
+            DownloadScheme.TORRENT -> trimmed
+        }
+
+        val id = UUID.randomUUID().toString()
+        val displayTitle = title?.takeIf { it.isNotBlank() } ?: deriveFilename(resolvedUrl, scheme)
+
+        val item = DownloadItem(
+            id = id,
+            title = displayTitle,
+            url = resolvedUrl,
+            scheme = scheme,
+            status = DownloadStatus.QUEUED,
+            localPath = File(downloadsDir, sanitizeFileName(displayTitle)).absolutePath,
+            safTreeUri = safTreeUri?.toString(),
+        )
+
+        _downloads.update { listOf(item) + it }
+        saveMeta(item)
+
+        when (scheme) {
+            DownloadScheme.TORRENT -> {
+                val added = torrentEngine.addMagnet(resolvedUrl)
+                updateItem(id) {
+                    it.copy(
+                        status = if (added != null) DownloadStatus.DOWNLOADING else DownloadStatus.FAILED,
+                        errorMessage = if (added == null) "Invalid magnet link" else null,
+                    )
+                }
+            }
+            DownloadScheme.PLUGIN -> {
+                if (SourceDetector.isSafeWebUrl(resolvedUrl)) {
+                    startHttpDownload(item)
+                } else if (resolvedUrl.startsWith("magnet:", ignoreCase = true)) {
+                    torrentEngine.addMagnet(resolvedUrl)
+                    updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING) }
+                } else {
+                    updateItem(id) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = "No active plugin handles this plugin:// scheme",
+                        )
+                    }
+                }
+            }
+            DownloadScheme.HTTP -> startHttpDownload(item)
+        }
+        return item
+    }
+
+    fun pause(id: String) {
+        activeJobs[id]?.cancel()
+        activeJobs.remove(id)
+        updateItem(id) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) }
+    }
+
+    fun resume(id: String) {
+        val item = _downloads.value.firstOrNull { it.id == id } ?: return
+        if (item.scheme == DownloadScheme.HTTP || SourceDetector.isSafeWebUrl(item.url)) {
+            startHttpDownload(item)
+        }
+    }
+
+    fun cancelAndRemove(id: String) {
+        activeJobs[id]?.cancel()
+        activeJobs.remove(id)
+        val item = _downloads.value.firstOrNull { it.id == id }
+        if (item != null) {
+            partFileFor(item).delete()
+            metaFileFor(item).delete()
+            if (item.localPath.isNotBlank()) File(item.localPath).delete()
+        }
+        _downloads.update { list -> list.filterNot { it.id == id } }
+    }
+
+    private fun startHttpDownload(initialItem: DownloadItem) {
+        activeJobs[initialItem.id]?.cancel()
+        val job = scope.launch {
+            val partFile = partFileFor(initialItem)
+            val existingOffset = if (partFile.exists()) partFile.length() else 0L
+
+            updateItem(initialItem.id) {
+                it.copy(
+                    status = DownloadStatus.DOWNLOADING,
+                    downloadedBytes = existingOffset,
+                    errorMessage = null,
+                )
+            }
+
+            runCatching {
+                val reqBuilder = Request.Builder().url(initialItem.url)
+                if (existingOffset > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingOffset-")
+                    initialItem.etag?.let { reqBuilder.header("If-Range", it) }
+                }
+
+                httpClient.newCall(reqBuilder.build()).execute().use { res ->
+                    if (!res.isSuccessful && res.code != 206) {
+                        error("HTTP ${res.code} ${res.message}")
+                    }
+                    val body = res.body ?: error("Empty response body")
+                    val isPartial = res.code == 206
+                    val etag = res.header("ETag") ?: initialItem.etag
+                    val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
+
+                    val totalBytes = if (isPartial) {
+                        res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                            ?: (existingOffset + body.contentLength())
+                    } else {
+                        body.contentLength()
+                    }
+
+                    val append = isPartial && existingOffset > 0L
+                    var downloaded = if (append) existingOffset else 0L
+                    var lastReport = System.currentTimeMillis()
+                    var bytesSinceReport = 0L
+
+                    updateItem(initialItem.id) {
+                        it.copy(
+                            totalBytes = totalBytes,
+                            downloadedBytes = downloaded,
+                            etag = etag,
+                            supportsResume = acceptRanges,
+                        )
+                    }
+
+                    FileOutputStream(partFile, append).use { fos ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                fos.write(buf, 0, read)
+                                downloaded += read
+                                bytesSinceReport += read
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport >= 400L) {
+                                    val elapsedSec = ((now - lastReport) / 1000.0).coerceAtLeast(0.1)
+                                    val speed = (bytesSinceReport / elapsedSec).toLong()
+                                    bytesSinceReport = 0L
+                                    lastReport = now
+                                    val updated = updateAndGet(initialItem.id) {
+                                        it.copy(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes,
+                                            speedBytesPerSec = speed,
+                                            status = DownloadStatus.DOWNLOADING,
+                                        )
+                                    }
+                                    if (updated != null) {
+                                        saveMeta(updated)
+                                        postNotification(updated)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val finalFile = File(initialItem.localPath)
+                    if (finalFile.exists()) finalFile.delete()
+                    partFile.renameTo(finalFile)
+
+                    // Copy to custom user-selected SAF folder if provided
+                    initialItem.safTreeUri?.let { treeUriStr ->
+                        copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
+                    }
+
+                    val finished = updateAndGet(initialItem.id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            downloadedBytes = finalFile.length(),
+                            totalBytes = maxOf(totalBytes, finalFile.length()),
+                            speedBytesPerSec = 0L,
+                        )
+                    }
+                    if (finished != null) {
+                        saveMeta(finished)
+                        postNotification(finished)
+                    }
+                }
+            }.onFailure { err ->
+                val failed = updateAndGet(initialItem.id) {
+                    if (it.status == DownloadStatus.PAUSED) it
+                    else it.copy(
+                        status = DownloadStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        errorMessage = err.localizedMessage ?: "Download failed",
+                    )
+                }
+                if (failed != null) saveMeta(failed)
+            }
+        }
+        activeJobs[initialItem.id] = job
+    }
+
+    private fun restorePersistedDownloads() {
+        val metaFiles = downloadsDir.listFiles { f -> f.name.endsWith(".meta") } ?: return
+        val restored = metaFiles.mapNotNull { file ->
+            runCatching {
+                val o = JSONObject(file.readText())
+                val statusStr = o.optString("status", DownloadStatus.PAUSED.name)
+                val status = runCatching { DownloadStatus.valueOf(statusStr) }.getOrDefault(DownloadStatus.PAUSED)
+                val normalized = if (status == DownloadStatus.DOWNLOADING) DownloadStatus.PAUSED else status
+                DownloadItem(
+                    id = o.getString("id"),
+                    title = o.optString("title", "Download"),
+                    url = o.getString("url"),
+                    scheme = runCatching { DownloadScheme.valueOf(o.optString("scheme")) }.getOrDefault(DownloadScheme.HTTP),
+                    status = normalized,
+                    downloadedBytes = o.optLong("downloadedBytes", 0L),
+                    totalBytes = o.optLong("totalBytes", -1L),
+                    localPath = o.optString("localPath", ""),
+                    safTreeUri = o.optString("safTreeUri").takeIf { it.isNotBlank() },
+                    etag = o.optString("etag").takeIf { it.isNotBlank() },
+                    supportsResume = o.optBoolean("supportsResume", false),
+                    errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
+                    createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                )
+            }.getOrNull()
+        }.sortedByDescending { it.createdAtMs }
+        _downloads.value = restored
+    }
+
+    private fun saveMeta(item: DownloadItem) {
+        runCatching {
+            val json = JSONObject()
+                .put("id", item.id)
+                .put("title", item.title)
+                .put("url", item.url)
+                .put("scheme", item.scheme.name)
+                .put("status", item.status.name)
+                .put("downloadedBytes", item.downloadedBytes)
+                .put("totalBytes", item.totalBytes)
+                .put("localPath", item.localPath)
+                .put("safTreeUri", item.safTreeUri.orEmpty())
+                .put("etag", item.etag.orEmpty())
+                .put("supportsResume", item.supportsResume)
+                .put("errorMessage", item.errorMessage.orEmpty())
+                .put("createdAtMs", item.createdAtMs)
+            metaFileFor(item).writeText(json.toString())
+        }
+    }
+
+    private fun updateItem(id: String, transform: (DownloadItem) -> DownloadItem) {
+        _downloads.update { list ->
+            list.map { if (it.id == id) transform(it) else it }
+        }
+    }
+
+    private fun updateAndGet(id: String, transform: (DownloadItem) -> DownloadItem): DownloadItem? {
+        var result: DownloadItem? = null
+        _downloads.update { list ->
+            list.map {
+                if (it.id == id) {
+                    val updated = transform(it)
+                    result = updated
+                    updated
+                } else it
+            }
+        }
+        return result
+    }
+
+    private fun partFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.part")
+    private fun metaFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.meta")
+
+    private fun deriveFilename(url: String, scheme: DownloadScheme): String {
+        if (scheme == DownloadScheme.TORRENT) {
+            return url.substringAfter("dn=", "").substringBefore('&')
+                .takeIf { it.isNotBlank() }?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                ?: "Torrent download"
+        }
+        val segment = Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() }
+        return segment ?: "streamforge_${System.currentTimeMillis()}.mp4"
+    }
+
+    private fun sanitizeFileName(name: String): String =
+        name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "download.bin" }
+
+    private fun copyFileToSafTree(sourceFile: File, treeUri: Uri, displayName: String) {
+        runCatching {
+            val resolver = context.contentResolver
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val mimeType = when (displayName.substringAfterLast('.', "").lowercase()) {
+                "webm" -> "video/webm"
+                "m4a" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "mkv" -> "video/x-matroska"
+                else -> "video/mp4"
+            }
+            val destUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                mimeType,
+                sanitizeFileName(displayName),
+            ) ?: return
+            resolver.openOutputStream(destUri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 16 * 1024)
+                }
+            }
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notification_channel_downloads),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = context.getString(R.string.notification_channel_downloads_desc)
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun postNotification(item: DownloadItem) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val progress = if (item.totalBytes > 0L) {
+            ((item.downloadedBytes * 100) / item.totalBytes).toInt().coerceIn(0, 100)
+        } else 0
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(item.title)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        when (item.status) {
+            DownloadStatus.COMPLETED -> builder
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentText("Download complete")
+                .setProgress(0, 0, false)
+            else -> builder
+                .setContentText(if (item.totalBytes > 0L) "$progress% downloaded" else "Downloading…")
+                .setProgress(100, progress, item.totalBytes <= 0L)
+        }
+        runCatching {
+            NotificationManagerCompat.from(context).notify(item.id.hashCode(), builder.build())
+        }
+    }
+}

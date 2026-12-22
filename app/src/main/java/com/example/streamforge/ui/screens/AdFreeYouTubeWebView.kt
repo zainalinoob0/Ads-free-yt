@@ -1,0 +1,628 @@
+package com.example.streamforge.ui.screens
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.net.AdBlockInterceptor
+import com.example.streamforge.net.SourceDetector
+import com.example.streamforge.ui.components.BackgroundWebView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+
+const val YOUTUBE_MOBILE_HOME_URL = "https://m.youtube.com"
+const val YOUTUBE_MUSIC_HOME_URL = "https://music.youtube.com"
+const val YOUTUBE_SIGNIN_URL = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
+
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+enum class WebCommandType {
+    BACK,
+    FORWARD,
+    RELOAD,
+    HOME,
+    PAUSE_MEDIA,
+}
+
+data class WebCommandEvent(
+    val id: Long,
+    val type: WebCommandType,
+)
+
+private val YOUTUBE_AD_PATH_PATTERNS = listOf(
+    "/pagead/",
+    "/api/stats/ads",
+    "/ptracking",
+    "/pcs/activeview",
+    "/generate_204",
+    "/youtubei/v1/log_event",
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.",
+    "imasdk.googleapis.com",
+)
+
+private fun buildNouTubeInjectionJs(
+    prefs: AppPreferences,
+    isMusicMode: Boolean,
+): String {
+    val cssBuilder = StringBuilder()
+
+    if (prefs.adBlockEnabled) {
+        cssBuilder.append(
+            """
+            ytm-promoted-sparkles-web-renderer,
+            ytm-promoted-video-renderer,
+            ytm-companion-ad-renderer,
+            ytm-ad-slot-renderer,
+            ytm-in-feed-ad-layout-renderer,
+            ad-slot-renderer,
+            ytd-display-ad-renderer,
+            ytd-banner-promo-renderer,
+            ytmusic-mealbar-promo-renderer,
+            ytmusic-statement-banner-renderer,
+            .video-ads,
+            .ytp-ad-module,
+            .ytp-ad-overlay-container,
+            .ytp-ad-player-overlay,
+            #player-ads,
+            .masthead-ad {
+              display: none !important;
+              visibility: hidden !important;
+              height: 0 !important;
+              max-height: 0 !important;
+              pointer-events: none !important;
+            }
+            """.trimIndent(),
+        )
+    }
+
+    if (!isMusicMode) {
+        if (prefs.blockShortsEnabled) {
+            cssBuilder.append(
+                """
+                ytm-reel-shelf-renderer,
+                ytd-reel-shelf-renderer,
+                ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
+                ytm-video-with-context-renderer:has(a[href^="/shorts/"]),
+                ytm-compact-video-renderer:has(a[href^="/shorts/"]),
+                a[href^="/shorts/"] {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideShortsNavbar) {
+            cssBuilder.append(
+                """
+                ytm-pivot-bar-item-renderer:has(a[href*="/shorts"]),
+                ytm-pivot-bar-item-renderer:has(.pivot-shorts),
+                ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideHomeFeed) {
+            cssBuilder.append(
+                """
+                ytm-browse[page-subtype="home"] ytm-rich-grid-renderer,
+                ytm-browse[page-subtype="home"] ytm-section-list-renderer,
+                ytd-browse[page-subtype="home"] #contents {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideRelatedVideos) {
+            cssBuilder.append(
+                """
+                ytm-item-section-renderer[section-identifier="related-items"],
+                #related {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideEndScreens) {
+            cssBuilder.append(
+                """
+                .ytp-ce-element,
+                .ytp-endscreen-content,
+                .html5-endscreen,
+                .ytp-autonav-endscreen-countdown-overlay {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideMixPlaylist) {
+            cssBuilder.append(
+                """
+                ytm-radio-renderer,
+                ytm-compact-radio-renderer,
+                ytd-radio-renderer,
+                ytd-compact-radio-renderer {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideCommunityPosts) {
+            cssBuilder.append(
+                """
+                ytm-backstage-post-thread-renderer,
+                ytd-backstage-post-thread-renderer,
+                ytm-post-multi-image-renderer {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideAskAiButton) {
+            cssBuilder.append(
+                """
+                button[aria-label*="Ask" i],
+                yt-button-view-model:has(button[aria-label*="Ask" i]),
+                ytm-slim-owner-renderer + * button[aria-label*="Gemini" i] {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+        if (prefs.hideCommentsEnabled) {
+            cssBuilder.append(
+                """
+                ytm-item-section-renderer[section-identifier="comment-item-section"],
+                #comments,
+                ytm-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] {
+                  display: none !important;
+                }
+                """.trimIndent(),
+            )
+        }
+    }
+
+    if (prefs.customCss.isNotBlank()) {
+        cssBuilder.append('\n').append(prefs.customCss)
+    }
+
+    val quotedCss = JSONObject.quote(cssBuilder.toString())
+    val adSkipFlag = if (prefs.adBlockEnabled) "true" else "false"
+    val disableAutoplayFlag = if (prefs.disableAutoplay) "true" else "false"
+    val keywordsJson = JSONArray().apply {
+        prefs.blockedKeywords.forEach { put(it.lowercase()) }
+    }.toString()
+
+    return """
+    (function() {
+      const styleId = 'sf-noutube-style';
+      let style = document.getElementById(styleId);
+      if (!style) {
+        style = document.createElement('style');
+        style.id = styleId;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      style.textContent = $quotedCss;
+
+      window.__sfBlockAds = $adSkipFlag;
+      window.__sfDisableAutoplay = $disableAutoplayFlag;
+      window.__sfBlockedKeywords = $keywordsJson;
+
+      function applyKeywordBlocklist() {
+        try {
+          const list = window.__sfBlockedKeywords || [];
+          if (!list.length) return;
+          const cards = document.querySelectorAll('ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-rich-item-renderer, ytd-video-renderer');
+          for (const card of cards) {
+            const text = (card.innerText || '').toLowerCase();
+            if (!text) continue;
+            const hit = list.some(kw => kw && text.includes(kw));
+            if (hit) {
+              card.style.display = 'none';
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (!window.__sfLoopStarted) {
+        window.__sfLoopStarted = true;
+        setInterval(() => {
+          try {
+            if (window.__sfBlockAds) {
+              const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+              if (skipBtn) skipBtn.click();
+              const player = document.querySelector('.html5-video-player');
+              const video = document.querySelector('video');
+              if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
+                if (video) {
+                  video.muted = true;
+                  if (isFinite(video.duration) && video.duration > 0) {
+                    video.currentTime = video.duration;
+                  }
+                  video.play().catch(() => {});
+                }
+              }
+            }
+            if (window.__sfDisableAutoplay) {
+              const autoBtn = document.querySelector('.ytm-autonav-toggle-button-container[aria-pressed="true"], button.ytp-button[data-tooltip-target-id="ytp-autonav-toggle-button"][aria-checked="true"]');
+              if (autoBtn) autoBtn.click();
+            }
+            applyKeywordBlocklist();
+          } catch (_) {}
+        }, 650);
+      } else {
+        applyKeywordBlocklist();
+      }
+    })();
+    """.trimIndent()
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun AdFreeYouTubeWebView(
+    targetUrl: String,
+    homeUrl: String = YOUTUBE_MOBILE_HOME_URL,
+    isMusicMode: Boolean = false,
+    preferences: AppPreferences,
+    adBlockInterceptor: AdBlockInterceptor,
+    reloadToken: Int,
+    commandEvent: WebCommandEvent? = null,
+    onAdBlocked: () -> Unit,
+    onUrlChanged: (String) -> Unit,
+    onOpenCustomDownload: (String) -> Unit,
+    onSaveCookies: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+
+    var webViewRef by remember { mutableStateOf<BackgroundWebView?>(null) }
+    var currentUrl by remember { mutableStateOf(targetUrl) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
+
+    // Full-screen HTML5 custom view state
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var previousOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    var lastDesktopSite by remember { mutableStateOf(preferences.desktopSite) }
+
+    fun exitFullscreen() {
+        customFullscreenCallback?.onCustomViewHidden()
+        customFullscreenView = null
+        customFullscreenCallback = null
+        activity?.let { act ->
+            act.requestedOrientation = previousOrientation
+            WindowInsetsControllerCompat(act.window, act.window.decorView)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    fun applyStyleScript(view: WebView?) {
+        val host = runCatching { Uri.parse(view?.url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host.endsWith("youtube.com")) {
+            val js = buildNouTubeInjectionJs(preferences, isMusicMode)
+            view?.evaluateJavascript(js, null)
+        }
+    }
+
+    // React live to any preference changes (distraction-free, CSS, blocklist, zoom, desktop UA)
+    LaunchedEffect(preferences) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.backgroundPlayEnabled = preferences.backgroundPlayEnabled
+        wv.settings.textZoom = preferences.textZoomPercent.coerceIn(75, 150)
+
+        val wantDesktop = isMusicMode || preferences.desktopSite
+        if (lastDesktopSite != preferences.desktopSite) {
+            lastDesktopSite = preferences.desktopSite
+            wv.settings.userAgentString = if (wantDesktop) DESKTOP_USER_AGENT else WebSettings.getDefaultUserAgent(context)
+            wv.reload()
+        } else {
+            applyStyleScript(wv)
+        }
+    }
+
+    // React to compact toolbar / overflow menu browser commands
+    LaunchedEffect(commandEvent?.id) {
+        val cmd = commandEvent ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        when (cmd.type) {
+            WebCommandType.BACK -> if (wv.canGoBack()) wv.goBack()
+            WebCommandType.FORWARD -> if (wv.canGoForward()) wv.goForward()
+            WebCommandType.RELOAD -> wv.reload()
+            WebCommandType.HOME -> wv.loadUrl(homeUrl)
+            WebCommandType.PAUSE_MEDIA -> {
+                wv.evaluateJavascript(
+                    "(function(){document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});})();",
+                    null,
+                )
+            }
+        }
+    }
+
+    // External navigation trigger (account switch, RSS feed tap, sign-in shortcut)
+    LaunchedEffect(targetUrl, reloadToken) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (targetUrl.isNotBlank() && SourceDetector.isSafeWebUrl(targetUrl)) {
+            if (wv.url != targetUrl || reloadToken > 0) {
+                wv.loadUrl(targetUrl)
+            }
+        }
+    }
+
+    BackHandler(enabled = customFullscreenView != null || canGoBack) {
+        if (customFullscreenView != null) {
+            exitFullscreen()
+        } else {
+            webViewRef?.goBack()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (customFullscreenView != null) exitFullscreen()
+            onSaveCookies()
+            webViewRef?.stopLoading()
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
+
+    val accent = if (isMusicMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+
+    // Pure full-bleed YouTube surface just like NouTube!
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                BackgroundWebView(ctx).apply {
+                    this.backgroundPlayEnabled = preferences.backgroundPlayEnabled
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        setSupportMultipleWindows(false)
+                        textZoom = preferences.textZoomPercent.coerceIn(75, 150)
+                        if (isMusicMode || preferences.desktopSite) {
+                            userAgentString = DESKTOP_USER_AGENT
+                        }
+                    }
+                    val webViewInstance = this
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        setAcceptThirdPartyCookies(webViewInstance, true)
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            loadProgress = newProgress
+                        }
+
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            if (view == null) return
+                            if (customFullscreenView != null) {
+                                callback?.onCustomViewHidden()
+                                return
+                            }
+                            customFullscreenView = view
+                            customFullscreenCallback = callback
+                            activity?.let { act ->
+                                previousOrientation = act.requestedOrientation
+                                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                WindowInsetsControllerCompat(act.window, act.window.decorView).apply {
+                                    hide(WindowInsetsCompat.Type.systemBars())
+                                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                }
+                            }
+                        }
+
+                        override fun onHideCustomView() {
+                            exitFullscreen()
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): Boolean {
+                            val url = request?.url?.toString().orEmpty()
+                            return !SourceDetector.isSafeWebUrl(url)
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            if (!preferences.adBlockEnabled) return null
+                            val url = request?.url?.toString().orEmpty()
+                            if (url.isBlank()) return null
+
+                            val lower = url.lowercase()
+                            val matchesYtAd = YOUTUBE_AD_PATH_PATTERNS.any { lower.contains(it) }
+                            val (interceptorBlocked, _) = adBlockInterceptor.inspectUrl(url)
+                            if (matchesYtAd || interceptorBlocked) {
+                                onAdBlocked()
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    204,
+                                    "Blocked",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
+                            return null
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            if (url != null) {
+                                currentUrl = url
+                                onUrlChanged(url)
+                            }
+                            canGoBack = view?.canGoBack() == true
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (url != null) {
+                                currentUrl = url
+                                onUrlChanged(url)
+                            }
+                            canGoBack = view?.canGoBack() == true
+                            applyStyleScript(view)
+                            onSaveCookies()
+                        }
+                    }
+                    setDownloadListener { downloadUrl, _, _, _, _ ->
+                        if (SourceDetector.isSafeWebUrl(downloadUrl)) {
+                            onOpenCustomDownload(downloadUrl)
+                        }
+                    }
+                    webViewRef = this
+                    loadUrl(targetUrl)
+                }
+            },
+            update = { view ->
+                webViewRef = view
+                view.backgroundPlayEnabled = preferences.backgroundPlayEnabled
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(if (isMusicMode) "music_adfree_webview" else "yt_adfree_webview"),
+        )
+
+        // Subtle razor-thin loading bar at the very top (zero toolbar clutter)
+        if (loadProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { loadProgress / 100f },
+                color = accent,
+                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .align(Alignment.TopCenter),
+            )
+        }
+    }
+
+    // True full-screen HTML5 video dialog with floating Download & Exit controls
+    val fsView = customFullscreenView
+    if (fsView != null) {
+        Dialog(
+            onDismissRequest = { exitFullscreen() },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            (fsView.parent as? ViewGroup)?.removeView(fsView)
+                            addView(
+                                fsView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = { onOpenCustomDownload(currentUrl) },
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .testTag("yt_fullscreen_download_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = "Custom download while playing",
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    IconButton(
+                        onClick = { exitFullscreen() },
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .testTag("yt_fullscreen_exit_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FullscreenExit,
+                            contentDescription = "Exit full screen",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

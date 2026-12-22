@@ -1,0 +1,963 @@
+package com.example.streamforge.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.streamforge.StreamForgeApp
+import com.example.streamforge.model.AdBlockStats
+import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.model.AuthAccount
+import com.example.streamforge.model.CuratedSampleStream
+import com.example.streamforge.model.CustomDownloadSite
+import com.example.streamforge.model.DownloadItem
+import com.example.streamforge.model.HistoryEntry
+import com.example.streamforge.model.MediaLaunchRequest
+import com.example.streamforge.model.PluginInfo
+import com.example.streamforge.model.RssChannel
+import com.example.streamforge.model.RssVideoItem
+import com.example.streamforge.model.SourceType
+import com.example.streamforge.model.ToolbarAction
+import com.example.streamforge.model.ToolbarPosition
+import com.example.streamforge.model.TorrentItem
+import com.example.streamforge.model.UiResult
+import com.example.streamforge.model.VideoInfo
+import com.example.streamforge.net.SourceDetector
+import com.example.streamforge.player.PlayerActivity
+import com.example.streamforge.ui.screens.WebCommandEvent
+import com.example.streamforge.ui.screens.WebCommandType
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.net.URLEncoder
+import java.util.UUID
+
+enum class MainTab(val label: String) {
+    VIDEO("Video"),
+    MUSIC("Music"),
+    FEEDS("Feeds"),
+    FORGE("Forge"),
+}
+
+enum class HubSubTab(val label: String) {
+    HOME("Launcher"),
+    TORRENT("Torrent"),
+    DOWNLOADS("Downloads"),
+    ADBLOCK("AdBlock"),
+    PLUGINS("Plugins"),
+    SETTINGS("Settings"),
+}
+
+enum class YouTubeMode(val label: String) {
+    AD_FREE_WEB("Ad-Free YT"),
+    INNERTUBE("InnerTube API"),
+}
+
+data class CustomDownloadSheetState(
+    val initialTitle: String = "",
+    val initialUrl: String = "",
+    val isLoadingFormats: Boolean = false,
+    val videoInfo: VideoInfo? = null,
+    val formatError: String? = null,
+)
+
+class StreamForgeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as StreamForgeApp
+    private val adBlock = app.adBlockInterceptor
+    private val innerTube = app.innerTube
+    private val rssFeedClient = app.rssFeedClient
+    private val torrentEngine = app.torrentEngine
+    private val pluginLoader = app.pluginLoader
+    private val downloadManager = app.downloadManager
+    private val googleAuth = app.googleAuth
+    private val prefsStore = app.preferencesStore
+
+    val adBlockStats: StateFlow<AdBlockStats> = adBlock.stats
+    val customRules: StateFlow<List<String>> = adBlock.customRules
+    val bundledHosts: StateFlow<List<String>> = adBlock.sampleHosts
+    val torrents: StateFlow<List<TorrentItem>> = torrentEngine.torrents
+    val torrentServerPort: StateFlow<Int?> = torrentEngine.serverPort
+    val torrentServerRunning: StateFlow<Boolean> = torrentEngine.serverRunning
+    val plugins: StateFlow<List<PluginInfo>> = pluginLoader.plugins
+    val lastHookLog: StateFlow<String?> = pluginLoader.lastHookLog
+    val adBlockInterceptor get() = adBlock
+    val downloads: StateFlow<List<DownloadItem>> = downloadManager.downloads
+    val accounts: StateFlow<List<AuthAccount>> = googleAuth.accounts
+    val authAccount: StateFlow<AuthAccount?> = googleAuth.account
+    val isGoogleClientIdConfigured: Boolean get() = googleAuth.isClientIdConfigured
+
+    val preferences: StateFlow<AppPreferences> = prefsStore.preferences.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        AppPreferences(),
+    )
+
+    val history: StateFlow<List<HistoryEntry>> = prefsStore.history.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        emptyList(),
+    )
+
+    val rssChannels: StateFlow<List<RssChannel>> = prefsStore.rssChannels.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        com.example.streamforge.net.RssFeedClient.starterChannels,
+    )
+
+    val customDownloadSites: StateFlow<List<CustomDownloadSite>> = prefsStore.customDownloadSites.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        emptyList(),
+    )
+
+    private val _rssFeedResult = MutableStateFlow<UiResult<List<RssVideoItem>>>(UiResult.Idle)
+    val rssFeedResult: StateFlow<UiResult<List<RssVideoItem>>> = _rssFeedResult.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(MainTab.VIDEO)
+    val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
+
+    private val _selectedHubTab = MutableStateFlow(HubSubTab.HOME)
+    val selectedHubTab: StateFlow<HubSubTab> = _selectedHubTab.asStateFlow()
+
+    private val _pasteInput = MutableStateFlow("")
+    val pasteInput: StateFlow<String> = _pasteInput.asStateFlow()
+
+    private val _youtubeQuery = MutableStateFlow("")
+    val youtubeQuery: StateFlow<String> = _youtubeQuery.asStateFlow()
+
+    private val _youtubePlayerResult = MutableStateFlow<UiResult<VideoInfo>>(UiResult.Idle)
+    val youtubePlayerResult: StateFlow<UiResult<VideoInfo>> = _youtubePlayerResult.asStateFlow()
+
+    private val _youtubeSearchResult = MutableStateFlow<UiResult<List<VideoInfo>>>(UiResult.Idle)
+    val youtubeSearchResult: StateFlow<UiResult<List<VideoInfo>>> = _youtubeSearchResult.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _adTestResult = MutableStateFlow<String?>(null)
+    val adTestResult: StateFlow<String?> = _adTestResult.asStateFlow()
+
+    private val _youtubeMode = MutableStateFlow(YouTubeMode.AD_FREE_WEB)
+    val youtubeMode: StateFlow<YouTubeMode> = _youtubeMode.asStateFlow()
+
+    private val _youtubeWebUrl = MutableStateFlow("https://m.youtube.com")
+    val youtubeWebUrl: StateFlow<String> = _youtubeWebUrl.asStateFlow()
+
+    private val _youtubeReloadToken = MutableStateFlow(0)
+    val youtubeReloadToken: StateFlow<Int> = _youtubeReloadToken.asStateFlow()
+
+    private val _musicWebUrl = MutableStateFlow("https://music.youtube.com")
+    val musicWebUrl: StateFlow<String> = _musicWebUrl.asStateFlow()
+
+    private val _musicReloadToken = MutableStateFlow(0)
+    val musicReloadToken: StateFlow<Int> = _musicReloadToken.asStateFlow()
+
+    private val _youtubeAdsBlocked = MutableStateFlow(0)
+    val youtubeAdsBlocked: StateFlow<Int> = _youtubeAdsBlocked.asStateFlow()
+
+    private val _showAccountSheet = MutableStateFlow(false)
+    val showAccountSheet: StateFlow<Boolean> = _showAccountSheet.asStateFlow()
+
+    private val _customDownloadState = MutableStateFlow<CustomDownloadSheetState?>(null)
+    val customDownloadState: StateFlow<CustomDownloadSheetState?> = _customDownloadState.asStateFlow()
+
+    private val _videoCommandEvent = MutableStateFlow<WebCommandEvent?>(null)
+    val videoCommandEvent: StateFlow<WebCommandEvent?> = _videoCommandEvent.asStateFlow()
+
+    private val _musicCommandEvent = MutableStateFlow<WebCommandEvent?>(null)
+    val musicCommandEvent: StateFlow<WebCommandEvent?> = _musicCommandEvent.asStateFlow()
+
+    private val _sleepTimerMinutesLeft = MutableStateFlow<Int?>(null)
+    val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
+
+    private var sleepTimerJob: Job? = null
+
+    val curatedStreams: List<CuratedSampleStream> = listOf(
+        CuratedSampleStream(
+            id = "bbb_direct",
+            title = "Big Buck Bunny",
+            creator = "Blender Open Movie",
+            duration = "9:56",
+            badge = "DIRECT MP4",
+            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+            description = "Public-domain animated short for testing ExoPlayer, PiP & ranged downloads.",
+        ),
+        CuratedSampleStream(
+            id = "sintel_ws",
+            title = "Sintel (WebSeed Torrent)",
+            creator = "Blender Foundation",
+            duration = "14:48",
+            badge = "MAGNET + WS",
+            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+            isTorrentDemo = true,
+            magnetOrSource = buildWebSeedMagnet(
+                name = "Sintel (Open Movie)",
+                hash = "08ada5a7a6183aae1e09d831df6748d566095a10",
+                webSeedUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+            ),
+            description = "Streams sequentially through local TorrentStreamServer (127.0.0.1:8888).",
+        ),
+        CuratedSampleStream(
+            id = "tos_direct",
+            title = "Tears of Steel",
+            creator = "Blender VFX Lab",
+            duration = "12:14",
+            badge = "DIRECT MP4",
+            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+            description = "Sci-fi open movie ideal for verifying high-bitrate seeking and speed controls.",
+        ),
+        CuratedSampleStream(
+            id = "elephants_dream",
+            title = "Elephants Dream",
+            creator = "Orange Open Movie",
+            duration = "10:53",
+            badge = "MAGNET + WS",
+            url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+            isTorrentDemo = true,
+            magnetOrSource = buildWebSeedMagnet(
+                name = "Elephants Dream",
+                hash = "b415c913643e5ff49fe37d304bbb5e6e11ad5101",
+                webSeedUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+            ),
+            description = "Classic open cinema stream via BEP-19 WebSeed sequential prefetch.",
+        ),
+    )
+
+    init {
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                adBlock.setEnabled(prefs.adBlockEnabled)
+                adBlock.setHtmlStripEnabled(prefs.htmlStripEnabled)
+            }
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectHubSubTab(subTab: HubSubTab) {
+        _selectedHubTab.value = subTab
+    }
+
+    fun selectYouTubeMode(mode: YouTubeMode) {
+        _youtubeMode.value = mode
+    }
+
+    fun updateYouTubeWebUrl(url: String) {
+        _youtubeWebUrl.value = url
+    }
+
+    fun updateMusicWebUrl(url: String) {
+        _musicWebUrl.value = url
+    }
+
+    fun openVideoInNouTube(url: String) {
+        _youtubeWebUrl.value = url
+        _youtubeMode.value = YouTubeMode.AD_FREE_WEB
+        _selectedTab.value = MainTab.VIDEO
+        _youtubeReloadToken.value += 1
+    }
+
+    fun refreshRssFeeds() {
+        val currentChannels = rssChannels.value
+        if (currentChannels.isEmpty()) {
+            _rssFeedResult.value = UiResult.Success(emptyList())
+            return
+        }
+        viewModelScope.launch {
+            _rssFeedResult.value = UiResult.Loading
+            val merged = mutableListOf<RssVideoItem>()
+            var lastError: String? = null
+            for (ch in currentChannels.take(8)) {
+                rssFeedClient.fetchChannelFeed(ch)
+                    .onSuccess { items -> merged.addAll(items) }
+                    .onFailure { err -> lastError = err.localizedMessage }
+            }
+            if (merged.isNotEmpty()) {
+                _rssFeedResult.value = UiResult.Success(
+                    merged.distinctBy { it.videoId }.sortedByDescending { it.publishedText },
+                )
+            } else if (lastError != null) {
+                _rssFeedResult.value = UiResult.Error(lastError ?: "Could not load RSS feeds")
+            } else {
+                _rssFeedResult.value = UiResult.Success(emptyList())
+            }
+        }
+    }
+
+    fun addRssChannel(name: String, idOrUrl: String) {
+        val ch = rssFeedClient.normalizeChannelToFeed(idOrUrl, name)
+        if (ch == null) {
+            _statusBanner.value = "Enter a valid YouTube Channel ID (UC…) or feeds/videos.xml URL"
+            return
+        }
+        viewModelScope.launch {
+            prefsStore.addRssChannel(ch)
+            _statusBanner.value = "Following ${ch.name}"
+            refreshRssFeeds()
+        }
+    }
+
+    fun removeRssChannel(channelId: String) {
+        viewModelScope.launch {
+            prefsStore.removeRssChannel(channelId)
+            _statusBanner.value = "Unfollowed channel"
+        }
+    }
+
+    fun incrementYouTubeAdsBlocked() {
+        _youtubeAdsBlocked.value = _youtubeAdsBlocked.value + 1
+    }
+
+    fun openAccountSheet() {
+        _showAccountSheet.value = true
+    }
+
+    fun closeAccountSheet() {
+        _showAccountSheet.value = false
+    }
+
+    fun saveBrowserCookies() {
+        googleAuth.saveCurrentCookiesForActiveAccount()
+    }
+
+    fun updatePasteInput(value: String) {
+        _pasteInput.value = value
+    }
+
+    fun updateYoutubeQuery(value: String) {
+        _youtubeQuery.value = value
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun postBanner(msg: String) {
+        _statusBanner.value = msg
+    }
+
+    fun handleIncomingSharedOrMagnet(raw: String, context: Context) {
+        _pasteInput.value = raw
+        submitSmartInput(raw, context)
+    }
+
+    fun submitSmartInput(rawInput: String, context: Context) {
+        val cleaned = rawInput.trim()
+        if (cleaned.isEmpty()) return
+        val resolved = pluginLoader.onResolve(cleaned)
+        val detected = SourceDetector.detect(resolved)
+
+        when (detected.type) {
+            SourceType.MAGNET -> {
+                val item = torrentEngine.addMagnet(detected.normalizedValue)
+                if (item != null) {
+                    recordHistory(item.name, detected.normalizedValue, SourceType.MAGNET, "Magnet • ${item.infoHash.take(10)}")
+                    _selectedTab.value = MainTab.FORGE
+                    _selectedHubTab.value = HubSubTab.TORRENT
+                    _statusBanner.value = "Added torrent: ${item.name}"
+                }
+            }
+            SourceType.TORRENT_FILE -> {
+                enqueueDownload(detected.normalizedValue, "torrent_file.torrent")
+                _selectedTab.value = MainTab.FORGE
+                _selectedHubTab.value = HubSubTab.DOWNLOADS
+            }
+            SourceType.YOUTUBE -> {
+                val vid = detected.videoId ?: return
+                _youtubeQuery.value = detected.normalizedValue
+                _selectedTab.value = MainTab.VIDEO
+                _youtubeMode.value = YouTubeMode.INNERTUBE
+                loadYouTubeVideo(vid)
+            }
+            SourceType.PLUGIN_SCHEME -> {
+                val target = pluginLoader.onDownload(detected.normalizedValue)
+                if (target != null && SourceDetector.isSafeWebUrl(target)) {
+                    launchPlayer(
+                        context = context,
+                        req = MediaLaunchRequest(
+                            url = target,
+                            title = "Plugin Stream",
+                            subtitle = detected.normalizedValue,
+                            sourceLabel = "Plugin",
+                        ),
+                    )
+                    recordHistory("Plugin Stream", target, SourceType.PLUGIN_SCHEME, "Routed via plugin")
+                } else {
+                    _statusBanner.value = "No active plugin handles '${detected.normalizedValue}'. Install the sample plugin in Forge."
+                    _selectedTab.value = MainTab.FORGE
+                    _selectedHubTab.value = HubSubTab.PLUGINS
+                }
+            }
+            SourceType.DIRECT_HTTP -> {
+                launchPlayer(
+                    context = context,
+                    req = MediaLaunchRequest(
+                        url = detected.normalizedValue,
+                        title = Uri.parse(detected.normalizedValue).lastPathSegment ?: "Direct Stream",
+                        subtitle = Uri.parse(detected.normalizedValue).host.orEmpty(),
+                        sourceLabel = "Direct",
+                    ),
+                )
+                recordHistory(
+                    Uri.parse(detected.normalizedValue).lastPathSegment ?: "Direct Stream",
+                    detected.normalizedValue,
+                    SourceType.DIRECT_HTTP,
+                    Uri.parse(detected.normalizedValue).host.orEmpty(),
+                )
+            }
+            SourceType.UNKNOWN -> {
+                _youtubeQuery.value = cleaned
+                _selectedTab.value = MainTab.VIDEO
+                _youtubeMode.value = YouTubeMode.INNERTUBE
+                searchYouTube(cleaned)
+            }
+        }
+    }
+
+    fun playCuratedStream(stream: CuratedSampleStream, context: Context) {
+        if (stream.isTorrentDemo && stream.magnetOrSource != null) {
+            val item = torrentEngine.addMagnet(stream.magnetOrSource)
+            recordHistory(stream.title, stream.magnetOrSource, SourceType.MAGNET, "WebSeed • ${stream.creator}")
+            _selectedTab.value = MainTab.FORGE
+            _selectedHubTab.value = HubSubTab.TORRENT
+            if (item?.localStreamUrl != null) {
+                launchPlayer(
+                    context,
+                    MediaLaunchRequest(
+                        url = item.localStreamUrl,
+                        title = stream.title,
+                        subtitle = stream.creator,
+                        sourceLabel = "Torrent WS",
+                        isLocalTorrent = true,
+                    ),
+                )
+            } else {
+                _statusBanner.value = "Preparing sequential stream for ${stream.title}…"
+            }
+        } else {
+            recordHistory(stream.title, stream.url, SourceType.DIRECT_HTTP, stream.creator)
+            launchPlayer(
+                context,
+                MediaLaunchRequest(
+                    url = stream.url,
+                    title = stream.title,
+                    subtitle = stream.creator,
+                    sourceLabel = "Direct",
+                ),
+            )
+        }
+    }
+
+    fun launchPlayer(context: Context, req: MediaLaunchRequest) {
+        PlayerActivity.launch(context, req)
+    }
+
+    fun loadYouTubeVideo(videoIdOrUrl: String) {
+        val detected = SourceDetector.detect(videoIdOrUrl)
+        val vid = detected.videoId ?: videoIdOrUrl.trim().takeIf { it.length == 11 }
+        if (vid == null) {
+            searchYouTube(videoIdOrUrl)
+            return
+        }
+        viewModelScope.launch {
+            _youtubePlayerResult.value = UiResult.Loading
+            innerTube.player(vid)
+                .onSuccess { info ->
+                    _youtubePlayerResult.value = UiResult.Success(info)
+                    recordHistory(info.title, info.watchUrl, SourceType.YOUTUBE, info.channelName, info.thumbnailUrl)
+                }
+                .onFailure { err ->
+                    _youtubePlayerResult.value = UiResult.Error(err.localizedMessage ?: "Could not reach InnerTube")
+                }
+        }
+    }
+
+    fun searchYouTube(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        viewModelScope.launch {
+            _youtubeSearchResult.value = UiResult.Loading
+            innerTube.search(q)
+                .onSuccess { results ->
+                    _youtubeSearchResult.value = UiResult.Success(results)
+                }
+                .onFailure { err ->
+                    _youtubeSearchResult.value = UiResult.Error(err.localizedMessage ?: "Search failed")
+                }
+        }
+    }
+
+    fun addMagnet(magnet: String) {
+        val item = torrentEngine.addMagnet(magnet)
+        if (item != null) {
+            recordHistory(item.name, magnet, SourceType.MAGNET, "InfoHash ${item.infoHash.take(8)}")
+            _statusBanner.value = "Queued torrent: ${item.name}"
+        } else {
+            _statusBanner.value = "Please enter a valid magnet:?xt= URI"
+        }
+    }
+
+    fun importTorrentFile(uri: Uri) {
+        viewModelScope.launch {
+            torrentEngine.importTorrentFile(uri)
+                .onSuccess { item ->
+                    _statusBanner.value = "Imported .torrent: ${item.name}"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Failed to read .torrent"
+                }
+        }
+    }
+
+    fun pauseOrResumeTorrent(id: String) = torrentEngine.pauseOrResume(id)
+    fun removeTorrent(id: String) = torrentEngine.removeTorrent(id)
+
+    fun importSfPlugin(uri: Uri) {
+        viewModelScope.launch {
+            pluginLoader.importSfPlugin(uri)
+                .onSuccess { p -> _statusBanner.value = "Imported plugin '${p.name}' v${p.version}" }
+                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Invalid .sfplugin" }
+        }
+    }
+
+    fun installSamplePlugin() {
+        pluginLoader.installSamplePlugin()
+        _statusBanner.value = "Installed CleanStream Shield sample plugin"
+    }
+
+    fun togglePlugin(id: String, enabled: Boolean) = pluginLoader.togglePlugin(id, enabled)
+    fun removePlugin(id: String) = pluginLoader.removePlugin(id)
+
+    fun enqueueDownload(url: String, title: String? = null, safTreeUri: Uri? = null) {
+        val item = downloadManager.enqueue(url, title, safTreeUri)
+        _statusBanner.value = if (item != null) {
+            "Download queued: ${item.title}"
+        } else {
+            "Enter a valid http(s)://, magnet:, or plugin:// link"
+        }
+    }
+
+    fun openCustomDownloadForUrl(rawUrl: String, fallbackTitle: String = "StreamForge Video") {
+        val detected = SourceDetector.detect(rawUrl)
+        val vid = detected.videoId
+        if (vid != null) {
+            _customDownloadState.value = CustomDownloadSheetState(
+                initialTitle = fallbackTitle,
+                initialUrl = rawUrl,
+                isLoadingFormats = true,
+            )
+            viewModelScope.launch {
+                innerTube.player(vid)
+                    .onSuccess { info ->
+                        val hasDirect = info.formats.isNotEmpty()
+                        _customDownloadState.value = CustomDownloadSheetState(
+                            initialTitle = info.title,
+                            initialUrl = info.formats.firstOrNull { it.hasVideo && it.hasAudio }?.url
+                                ?: info.formats.firstOrNull()?.url
+                                ?: rawUrl,
+                            isLoadingFormats = false,
+                            videoInfo = info,
+                            formatError = if (hasDirect) null else (
+                                info.playabilityReason
+                                    ?: "No direct MP4/WebM URL returned for this YouTube video. Paste a custom mirror or magnet link below."
+                                ),
+                        )
+                    }
+                    .onFailure { err ->
+                        _customDownloadState.value = CustomDownloadSheetState(
+                            initialTitle = fallbackTitle,
+                            initialUrl = rawUrl,
+                            isLoadingFormats = false,
+                            formatError = err.localizedMessage ?: "Could not fetch YouTube formats. Paste a direct URL below.",
+                        )
+                    }
+            }
+        } else {
+            _customDownloadState.value = CustomDownloadSheetState(
+                initialTitle = fallbackTitle,
+                initialUrl = if (SourceDetector.isSafeWebUrl(rawUrl) && !rawUrl.contains("m.youtube.com")) rawUrl else "",
+            )
+        }
+    }
+
+    fun closeCustomDownload() {
+        _customDownloadState.value = null
+    }
+
+    fun pauseDownload(id: String) = downloadManager.pause(id)
+    fun resumeDownload(id: String) = downloadManager.resume(id)
+    fun removeDownload(id: String) = downloadManager.cancelAndRemove(id)
+
+    fun addCustomBlockRule(rule: String) {
+        if (adBlock.addCustomRule(rule)) {
+            _statusBanner.value = "Added filter rule: $rule"
+        } else {
+            _statusBanner.value = "Rule invalid or already exists"
+        }
+    }
+
+    fun removeCustomBlockRule(rule: String) = adBlock.removeCustomRule(rule)
+
+    fun testAdBlockUrl(url: String) {
+        val normalized = if (!url.startsWith("http")) "https://$url" else url
+        val (blocked, reason) = adBlock.inspectUrl(normalized)
+        _adTestResult.value = if (blocked) {
+            "BLOCKED • $reason"
+        } else {
+            "ALLOWED • No matching host or regex rule"
+        }
+    }
+
+    fun clearAdBlockLogs() {
+        adBlock.clearLogs()
+        _statusBanner.value = "Cleared AdBlock telemetry logs"
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            googleAuth.signIn(activityContext)
+                .onSuccess { acc ->
+                    _statusBanner.value = "Signed in as ${acc.displayName}"
+                    _youtubeReloadToken.value += 1
+                }
+                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Sign-in unavailable" }
+        }
+    }
+
+    fun addWebYouTubeAccount(displayName: String, emailHint: String) {
+        val acc = googleAuth.addWebSessionAccount(displayName, emailHint)
+        _youtubeWebUrl.value = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
+        _youtubeMode.value = YouTubeMode.AD_FREE_WEB
+        _selectedTab.value = MainTab.VIDEO
+        _youtubeReloadToken.value += 1
+        _musicReloadToken.value += 1
+        _statusBanner.value = "Opened YouTube login slot: ${acc.displayName}"
+    }
+
+    fun addLocalProfile(displayName: String, emailHint: String) {
+        val acc = googleAuth.addLocalProfile(displayName, emailHint)
+        _youtubeReloadToken.value += 1
+        _musicReloadToken.value += 1
+        _statusBanner.value = "Added profile: ${acc.displayName}"
+    }
+
+    fun switchAccount(accountId: String) {
+        val switched = googleAuth.switchAccount(accountId)
+        if (switched != null) {
+            _youtubeWebUrl.value = "https://m.youtube.com"
+            _musicWebUrl.value = "https://music.youtube.com"
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+            _statusBanner.value = "Switched to ${switched.displayName}"
+        }
+    }
+
+    fun removeAccount(accountId: String) {
+        googleAuth.removeAccount(accountId)
+        _youtubeReloadToken.value += 1
+        _musicReloadToken.value += 1
+        _statusBanner.value = "Account removed"
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            googleAuth.signOut()
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+            _statusBanner.value = "Signed out active account"
+        }
+    }
+
+    fun signOutAllAccounts() {
+        viewModelScope.launch {
+            googleAuth.signOutAll()
+            _youtubeWebUrl.value = "https://m.youtube.com"
+            _musicWebUrl.value = "https://music.youtube.com"
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+            _statusBanner.value = "Cleared all accounts"
+        }
+    }
+
+    fun setDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setDarkTheme(enabled) }
+    }
+
+    fun setSponsorSkip(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setSponsorSkip(enabled) }
+    }
+
+    fun setPipEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setPipEnabled(enabled) }
+    }
+
+    fun setAdBlockEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAdBlockEnabled(enabled) }
+    }
+
+    fun setHtmlStripEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHtmlStripEnabled(enabled) }
+    }
+
+    fun setBackgroundPlayEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setBackgroundPlay(enabled) }
+    }
+
+    fun setBlockShortsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setBlockShorts(enabled) }
+    }
+
+    fun setHideCommentsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideComments(enabled) }
+    }
+
+    fun setHideShortsNavbar(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideShortsNavbar(enabled) }
+    }
+
+    fun setHideHomeFeed(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideHomeFeed(enabled) }
+    }
+
+    fun setHideRelatedVideos(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideRelatedVideos(enabled) }
+    }
+
+    fun setHideEndScreens(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideEndScreens(enabled) }
+    }
+
+    fun setHideMixPlaylist(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideMixPlaylist(enabled) }
+    }
+
+    fun setHideCommunityPosts(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideCommunityPosts(enabled) }
+    }
+
+    fun setHideAskAiButton(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setHideAskAiButton(enabled) }
+    }
+
+    fun setDisableAutoplay(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setDisableAutoplay(enabled) }
+    }
+
+    fun setDesktopSite(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setDesktopSite(enabled)
+            _statusBanner.value = if (enabled) "Desktop site enabled" else "Mobile site enabled"
+        }
+    }
+
+    fun setTextZoom(percent: Int) {
+        viewModelScope.launch { prefsStore.setTextZoom(percent) }
+    }
+
+    fun setToolbarPosition(position: ToolbarPosition) {
+        viewModelScope.launch { prefsStore.setToolbarPosition(position) }
+    }
+
+    fun toggleToolbarButton(action: ToolbarAction) {
+        viewModelScope.launch {
+            val current = preferences.value.toolbarButtons.toMutableList()
+            if (current.contains(action)) {
+                if (current.size > 2) current.remove(action)
+                else {
+                    _statusBanner.value = "Keep at least 2 buttons in the toolbar"
+                    return@launch
+                }
+            } else {
+                current.add(action)
+            }
+            prefsStore.setToolbarButtons(current)
+        }
+    }
+
+    fun addBlockedKeyword(keyword: String) {
+        viewModelScope.launch {
+            if (prefsStore.addBlockedKeyword(keyword)) {
+                _statusBanner.value = "Added '$keyword' to video blocklist"
+            } else {
+                _statusBanner.value = "Keyword empty or already blocked"
+            }
+        }
+    }
+
+    fun removeBlockedKeyword(keyword: String) {
+        viewModelScope.launch { prefsStore.removeBlockedKeyword(keyword) }
+    }
+
+    fun sendWebCommand(type: WebCommandType) {
+        val event = WebCommandEvent(id = System.nanoTime(), type = type)
+        if (_selectedTab.value == MainTab.MUSIC) {
+            _musicCommandEvent.value = event
+        } else {
+            _videoCommandEvent.value = event
+        }
+    }
+
+    fun toggleVideoMusic() {
+        _selectedTab.value = if (_selectedTab.value == MainTab.MUSIC) MainTab.VIDEO else MainTab.MUSIC
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            _sleepTimerMinutesLeft.value = null
+            _statusBanner.value = "Sleep timer canceled"
+            return
+        }
+        _sleepTimerMinutesLeft.value = minutes
+        _statusBanner.value = "Sleep timer set for $minutes min"
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = minutes
+            while (remaining > 0) {
+                delay(60_000L)
+                remaining -= 1
+                _sleepTimerMinutesLeft.value = if (remaining > 0) remaining else null
+            }
+            val pauseEvt = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.PAUSE_MEDIA)
+            _videoCommandEvent.value = pauseEvt
+            _musicCommandEvent.value = pauseEvt
+            _statusBanner.value = "Sleep timer finished — playback paused"
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val json = prefsStore.exportBackupJson()
+                app.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Could not open destination file")
+            }.onSuccess {
+                _statusBanner.value = "Backup exported successfully"
+            }.onFailure { err ->
+                _statusBanner.value = "Export failed: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val raw = app.contentResolver.openInputStream(uri)?.use { inp ->
+                    inp.readBytes().toString(Charsets.UTF_8)
+                } ?: error("Could not read backup file")
+                prefsStore.importBackupJson(raw).getOrThrow()
+            }.onSuccess { msg ->
+                _statusBanner.value = msg
+            }.onFailure { err ->
+                _statusBanner.value = "Import failed: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    fun saveCustomCss(css: String) {
+        viewModelScope.launch {
+            prefsStore.setCustomCss(css)
+            _statusBanner.value = "Custom CSS applied to YouTube & Music"
+        }
+    }
+
+    fun addCustomDownloadSite(name: String, rawUrlTemplate: String) {
+        val trimmed = rawUrlTemplate.trim()
+        val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val probeUrl = withScheme.replace("{url}", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        if (!SourceDetector.isSafeWebUrl(probeUrl)) {
+            _statusBanner.value = "Enter a valid http(s):// website URL (optional {url} placeholder)"
+            return
+        }
+        val displayName = name.trim().take(40).ifEmpty {
+            runCatching { Uri.parse(probeUrl).host?.removePrefix("www.").orEmpty() }
+                .getOrDefault("Download Site")
+                .ifBlank { "Download Site" }
+        }
+        viewModelScope.launch {
+            prefsStore.addCustomDownloadSite(
+                CustomDownloadSite(
+                    id = UUID.randomUUID().toString(),
+                    name = displayName,
+                    urlTemplate = withScheme.take(300),
+                ),
+            )
+            _statusBanner.value = "Saved download website: $displayName"
+        }
+    }
+
+    fun removeCustomDownloadSite(id: String) {
+        viewModelScope.launch {
+            prefsStore.removeCustomDownloadSite(id)
+            _statusBanner.value = "Removed download website"
+        }
+    }
+
+    fun openCustomDownloadSite(site: CustomDownloadSite, currentMediaUrl: String? = null) {
+        val target = if (site.urlTemplate.contains("{url}") && !currentMediaUrl.isNullOrBlank()) {
+            val encoded = URLEncoder.encode(currentMediaUrl, "UTF-8")
+            site.urlTemplate.replace("{url}", encoded)
+        } else {
+            site.urlTemplate.replace("{url}", "")
+        }
+        if (!SourceDetector.isSafeWebUrl(target)) {
+            _statusBanner.value = "Blocked unsafe website URL"
+            return
+        }
+        _customDownloadState.value = null
+        _youtubeWebUrl.value = target
+        _youtubeMode.value = YouTubeMode.AD_FREE_WEB
+        _selectedTab.value = MainTab.VIDEO
+        _youtubeReloadToken.value += 1
+        _statusBanner.value = "Opened ${site.name} in ad-free browser"
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            prefsStore.clearHistory()
+            _statusBanner.value = "History cleared"
+        }
+    }
+
+    private fun recordHistory(
+        title: String,
+        url: String,
+        type: SourceType,
+        subtitle: String,
+        artworkUrl: String = "",
+    ) {
+        viewModelScope.launch {
+            prefsStore.recordHistory(
+                HistoryEntry(
+                    id = UUID.randomUUID().toString(),
+                    title = title,
+                    url = url,
+                    sourceType = type,
+                    subtitle = subtitle,
+                    artworkUrl = artworkUrl,
+                ),
+            )
+        }
+    }
+
+    companion object {
+        private fun buildWebSeedMagnet(name: String, hash: String, webSeedUrl: String): String {
+            val dn = URLEncoder.encode(name, "UTF-8")
+            val ws = URLEncoder.encode(webSeedUrl, "UTF-8")
+            return "magnet:?xt=urn:btih:$hash&dn=$dn&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce&ws=$ws"
+        }
+    }
+}
