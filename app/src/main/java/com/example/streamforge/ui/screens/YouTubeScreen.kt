@@ -79,6 +79,8 @@ fun YouTubeScreen(
     onPlayFormat: (VideoInfo, VideoFormat) -> Unit,
     onDownloadFormat: (VideoInfo, VideoFormat) -> Unit,
     onEnterPip: (() -> Unit)? = null,
+    onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
+    isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // Keep the Ad-Free WebView mounted cleanly at full bleed so switching to InnerTube API never loses your YouTube session!
@@ -98,6 +100,8 @@ fun YouTubeScreen(
             onOpenCustomDownload = onOpenCustomDownload,
             onSaveCookies = onSaveCookies,
             onEnterPip = onEnterPip,
+            onVideoOpenedForAutoDownload = onVideoOpenedForAutoDownload,
+            isInPip = isInPip,
             modifier = Modifier.fillMaxSize(),
         )
 

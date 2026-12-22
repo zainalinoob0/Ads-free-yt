@@ -8,6 +8,7 @@ import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -17,7 +18,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -59,6 +61,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.streamforge.auth.ScreenPrivacyGuard
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.net.AdBlockInterceptor
 import com.example.streamforge.net.SourceDetector
@@ -90,16 +93,138 @@ data class WebCommandEvent(
 private val YOUTUBE_AD_PATH_PATTERNS = listOf(
     "/pagead/",
     "/api/stats/ads",
-    "/ptracking",
     "/pcs/activeview",
-    "/generate_204",
-    "/youtubei/v1/log_event",
     "doubleclick.net",
     "googlesyndication.com",
     "googleadservices.com",
     "adservice.google.",
     "imasdk.googleapis.com",
 )
+
+private fun buildEarlyShieldJs(prefs: AppPreferences): String {
+    val adSkipFlag = if (prefs.adBlockEnabled) "true" else "false"
+    val bgPlayFlag = if (prefs.backgroundPlayEnabled) "true" else "false"
+    return """
+    (function() {
+      window.__sfBlockAds = $adSkipFlag;
+      window.__sfBackgroundPlay = $bgPlayFlag;
+
+      function stripPlayerAds(obj) {
+        if (!obj || typeof obj !== 'object') return obj;
+        if ('adPlacements' in obj) obj.adPlacements = [];
+        if ('playerAds' in obj) obj.playerAds = [];
+        if ('adSlots' in obj) obj.adSlots = [];
+        if ('adBreakHeartbeatParams' in obj) delete obj.adBreakHeartbeatParams;
+        if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+          stripPlayerAds(obj.playerResponse);
+        }
+        return obj;
+      }
+
+      if (!window.__sfEarlyShieldInstalled) {
+        window.__sfEarlyShieldInstalled = true;
+
+        try {
+          let _ytInitResp = window.ytInitialPlayerResponse;
+          if (_ytInitResp && window.__sfBlockAds) stripPlayerAds(_ytInitResp);
+          Object.defineProperty(window, 'ytInitialPlayerResponse', {
+            configurable: true,
+            get() { return _ytInitResp; },
+            set(v) { _ytInitResp = window.__sfBlockAds ? stripPlayerAds(v) : v; },
+          });
+        } catch (_) {}
+
+        try {
+          const origJsonParse = JSON.parse;
+          JSON.parse = function(text, reviver) {
+            const parsed = origJsonParse.call(this, text, reviver);
+            if (window.__sfBlockAds && parsed && typeof parsed === 'object' &&
+                ('adPlacements' in parsed || 'playerAds' in parsed || 'adSlots' in parsed || parsed.playerResponse)) {
+              stripPlayerAds(parsed);
+            }
+            return parsed;
+          };
+        } catch (_) {}
+
+        try {
+          if (typeof window.fetch === 'function') {
+            const origFetch = window.fetch;
+            window.fetch = function(input, init) {
+              const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              const p = origFetch.apply(this, arguments);
+              if (window.__sfBlockAds && url && url.indexOf('/youtubei/v1/player') !== -1) {
+                return p.then(res => {
+                  try {
+                    const clone = res.clone();
+                    return clone.json().then(data => {
+                      stripPlayerAds(data);
+                      const headers = new Headers(res.headers);
+                      headers.delete('content-length');
+                      return new Response(JSON.stringify(data), {
+                        status: res.status,
+                        statusText: res.statusText,
+                        headers,
+                      });
+                    }).catch(() => res);
+                  } catch (_) {
+                    return res;
+                  }
+                });
+              }
+              return p;
+            };
+          }
+        } catch (_) {}
+
+        // Keep YouTube HTML5 video/audio alive in background tabs & when screen turns off
+        try {
+          const origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden') ||
+            Object.getOwnPropertyDescriptor(document, 'hidden');
+          const origWebkitHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden') ||
+            Object.getOwnPropertyDescriptor(document, 'webkitHidden');
+          const origVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') ||
+            Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+          Object.defineProperty(document, 'hidden', {
+            configurable: true,
+            get() {
+              if (window.__sfBackgroundPlay) return false;
+              return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(this) : false;
+            },
+          });
+          Object.defineProperty(document, 'webkitHidden', {
+            configurable: true,
+            get() {
+              if (window.__sfBackgroundPlay) return false;
+              return origWebkitHiddenDesc && origWebkitHiddenDesc.get ? origWebkitHiddenDesc.get.call(this) : false;
+            },
+          });
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            get() {
+              if (window.__sfBackgroundPlay) return 'visible';
+              return origVisDesc && origVisDesc.get ? origVisDesc.get.call(this) : 'visible';
+            },
+          });
+        } catch (_) {}
+
+        const blockVisEvent = function(e) {
+          if (window.__sfBackgroundPlay) {
+            e.stopImmediatePropagation();
+            e.stopPropagation();
+          }
+        };
+        document.addEventListener('visibilitychange', blockVisEvent, true);
+        document.addEventListener('webkitvisibilitychange', blockVisEvent, true);
+        window.addEventListener('pagehide', blockVisEvent, true);
+      } else {
+        if (window.__sfBlockAds && window.ytInitialPlayerResponse) {
+          stripPlayerAds(window.ytInitialPlayerResponse);
+        }
+      }
+    })();
+    """.trimIndent()
+}
 
 private fun buildNouTubeInjectionJs(
     prefs: AppPreferences,
@@ -248,6 +373,7 @@ private fun buildNouTubeInjectionJs(
 
     val quotedCss = JSONObject.quote(cssBuilder.toString())
     val adSkipFlag = if (prefs.adBlockEnabled) "true" else "false"
+    val bgPlayFlag = if (prefs.backgroundPlayEnabled) "true" else "false"
     val disableAutoplayFlag = if (prefs.disableAutoplay) "true" else "false"
     val qualityKeyQuoted = JSONObject.quote(prefs.preferredMaxQuality.ytQualityKey)
     val keywordsJson = JSONArray().apply {
@@ -266,6 +392,7 @@ private fun buildNouTubeInjectionJs(
       style.textContent = $quotedCss;
 
       window.__sfBlockAds = $adSkipFlag;
+      window.__sfBackgroundPlay = $bgPlayFlag;
       window.__sfDisableAutoplay = $disableAutoplayFlag;
       window.__sfBlockedKeywords = $keywordsJson;
       window.__sfMaxQuality = $qualityKeyQuoted;
@@ -306,36 +433,49 @@ private fun buildNouTubeInjectionJs(
       applyPreferredQuality();
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
+        let lastSlowTick = 0;
+        let adWasMuted = false;
         setInterval(() => {
           try {
             if (window.__sfBlockAds) {
-              const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+              const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button');
               if (skipBtn) skipBtn.click();
               const player = document.querySelector('.html5-video-player');
-              if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
-                const video = document.querySelector('video');
-                if (video) {
+              const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+              const video = document.querySelector('video');
+              if (adActive && video) {
+                if (!adWasMuted && !video.muted) {
+                  adWasMuted = true;
                   video.muted = true;
-                  if (isFinite(video.duration) && video.duration > 0) {
-                    video.currentTime = video.duration;
-                  }
-                  video.play().catch(() => {});
                 }
+                if (video.playbackRate < 16) video.playbackRate = 16;
+                if (isFinite(video.duration) && video.duration > 0.25 && video.currentTime < video.duration - 0.15) {
+                  video.currentTime = video.duration - 0.1;
+                }
+                video.play().catch(() => {});
+              } else if (adWasMuted && video) {
+                adWasMuted = false;
+                video.muted = false;
+                if (video.playbackRate > 4) video.playbackRate = 1;
               }
             }
-            if (window.__sfDisableAutoplay) {
-              const autoBtn = document.querySelector('.ytm-autonav-toggle-button-container[aria-pressed="true"], button.ytp-button[data-tooltip-target-id="ytp-autonav-toggle-button"][aria-checked="true"]');
-              if (autoBtn) autoBtn.click();
-            }
-            if ((window.__sfBlockedKeywords || []).length > 0) {
-              applyKeywordBlocklist();
-            }
-            if (window.__sfLastQualityUrl !== location.href) {
-              window.__sfLastQualityUrl = location.href;
-              applyPreferredQuality();
+            const now = Date.now();
+            if (now - lastSlowTick > 1400) {
+              lastSlowTick = now;
+              if (window.__sfDisableAutoplay) {
+                const autoBtn = document.querySelector('.ytm-autonav-toggle-button-container[aria-pressed="true"], button.ytp-button[data-tooltip-target-id="ytp-autonav-toggle-button"][aria-checked="true"]');
+                if (autoBtn) autoBtn.click();
+              }
+              if ((window.__sfBlockedKeywords || []).length > 0) {
+                applyKeywordBlocklist();
+              }
+              if (window.__sfLastQualityUrl !== location.href) {
+                window.__sfLastQualityUrl = location.href;
+                applyPreferredQuality();
+              }
             }
           } catch (_) {}
-        }, 1400);
+        }, 300);
       } else {
         applyKeywordBlocklist();
       }
@@ -358,6 +498,8 @@ fun AdFreeYouTubeWebView(
     onOpenCustomDownload: (String) -> Unit,
     onSaveCookies: () -> Unit,
     onEnterPip: (() -> Unit)? = null,
+    onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
+    isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -376,6 +518,7 @@ fun AdFreeYouTubeWebView(
     var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
     var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
     var fullscreenLocked by remember { mutableStateOf(false) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
 
     fun exitFullscreen() {
         customFullscreenCallback?.onCustomViewHidden()
@@ -388,11 +531,26 @@ fun AdFreeYouTubeWebView(
         }
     }
 
+    fun applyEarlyShield(view: WebView?, url: String?) {
+        val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host.endsWith("youtube.com")) {
+            view?.evaluateJavascript(buildEarlyShieldJs(preferences), null)
+        }
+    }
+
     fun applyStyleScript(view: WebView?) {
         val host = runCatching { Uri.parse(view?.url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
         if (host.endsWith("youtube.com")) {
+            view?.evaluateJavascript(buildEarlyShieldJs(preferences), null)
             val js = buildNouTubeInjectionJs(preferences, isMusicMode)
             view?.evaluateJavascript(js, null)
+        }
+    }
+
+    fun notifyVideoUrlIfWatch(url: String?) {
+        if (url.isNullOrBlank()) return
+        if (url.contains("/watch?v=") || url.contains("/shorts/")) {
+            onVideoOpenedForAutoDownload?.invoke(url)
         }
     }
 
@@ -447,11 +605,29 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    BackHandler(enabled = customFullscreenView != null || canGoBack) {
-        if (customFullscreenView != null) {
+    BackHandler(enabled = fullscreenLocked || customFullscreenView != null || canGoBack) {
+        if (fullscreenLocked) {
+            // Swallow Back press while fullscreen touch lock is active
+        } else if (customFullscreenView != null) {
             exitFullscreen()
         } else {
             webViewRef?.goBack()
+        }
+    }
+
+    val isSensitiveLoginPage = remember(currentUrl) {
+        val host = runCatching { Uri.parse(currentUrl).host.orEmpty().lowercase() }.getOrDefault("")
+        host == "accounts.google.com" || host.endsWith(".accounts.google.com")
+    }
+
+    DisposableEffect(activity, isSensitiveLoginPage) {
+        if (isSensitiveLoginPage) {
+            ScreenPrivacyGuard.acquire(activity)
+        }
+        onDispose {
+            if (isSensitiveLoginPage) {
+                ScreenPrivacyGuard.release(activity)
+            }
         }
     }
 
@@ -473,21 +649,23 @@ fun AdFreeYouTubeWebView(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        AndroidView(
-            factory = { ctx ->
-                BackgroundWebView(ctx).apply {
-                    this.backgroundPlayEnabled = preferences.backgroundPlayEnabled
-                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
+        key(webViewGeneration) {
+            AndroidView(
+                factory = { ctx ->
+                    BackgroundWebView(ctx).apply {
+                        this.backgroundPlayEnabled = preferences.backgroundPlayEnabled
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         allowFileAccess = false
                         allowContentAccess = false
+                        saveFormData = false
+                        setGeolocationEnabled(false)
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         cacheMode = if (preferences.offlineModeEnabled) {
                             WebSettings.LOAD_CACHE_ELSE_NETWORK
@@ -573,6 +751,20 @@ fun AdFreeYouTubeWebView(
                                 currentUrl = url
                                 onUrlChanged(url)
                             }
+                            applyEarlyShield(view, url)
+                            canGoBack = view?.canGoBack() == true
+                        }
+
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            if (url != null) {
+                                currentUrl = url
+                                onUrlChanged(url)
+                                if (!isReload) {
+                                    notifyVideoUrlIfWatch(url)
+                                }
+                            }
+                            applyEarlyShield(view, url)
                             canGoBack = view?.canGoBack() == true
                         }
 
@@ -580,10 +772,28 @@ fun AdFreeYouTubeWebView(
                             if (url != null) {
                                 currentUrl = url
                                 onUrlChanged(url)
+                                notifyVideoUrlIfWatch(url)
                             }
                             canGoBack = view?.canGoBack() == true
                             applyStyleScript(view)
                             onSaveCookies()
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?,
+                        ): Boolean {
+                            if (customFullscreenView != null) exitFullscreen()
+                            runCatching {
+                                (view?.parent as? ViewGroup)?.removeView(view)
+                                view?.stopLoading()
+                                view?.destroy()
+                            }
+                            if (webViewRef === view) {
+                                webViewRef = null
+                            }
+                            webViewGeneration += 1
+                            return true
                         }
                     }
                     setDownloadListener { downloadUrl, _, _, _, _ ->
@@ -602,10 +812,11 @@ fun AdFreeYouTubeWebView(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag(if (isMusicMode) "music_adfree_webview" else "yt_adfree_webview"),
-        )
+            )
+        }
 
-        // Subtle razor-thin loading bar at the very top (zero toolbar clutter)
-        if (loadProgress in 1..99) {
+        // Subtle razor-thin loading bar at the very top (hidden in PiP)
+        if (!isInPip && loadProgress in 1..99) {
             LinearProgressIndicator(
                 progress = { loadProgress / 100f },
                 color = accent,
@@ -649,7 +860,12 @@ fun AdFreeYouTubeWebView(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(Unit) {
-                                detectTapGestures { /* Swallow accidental taps while locked */ }
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
                             },
                     )
                     Surface(
@@ -694,8 +910,14 @@ fun AdFreeYouTubeWebView(
                         if (onEnterPip != null) {
                             IconButton(
                                 onClick = {
+                                    val wv = webViewRef
+                                    wv?.evaluateJavascript("document.querySelector('video')?.play()?.catch(()=>{});", null)
                                     exitFullscreen()
-                                    onEnterPip()
+                                    if (wv != null) {
+                                        wv.postDelayed({ onEnterPip() }, 180L)
+                                    } else {
+                                        onEnterPip()
+                                    }
                                 },
                                 modifier = Modifier
                                     .background(Color.Black.copy(alpha = 0.65f), CircleShape)

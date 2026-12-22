@@ -154,6 +154,36 @@ class DownloadManager(
         _downloads.update { list -> list.filterNot { it.id == id } }
     }
 
+    fun getDownloadsDirectory(): File = downloadsDir
+
+    fun hasDownloadMatching(token: String): Boolean {
+        if (token.isBlank()) return false
+        return _downloads.value.any {
+            it.status != DownloadStatus.FAILED &&
+                it.status != DownloadStatus.CANCELED &&
+                (it.url.contains(token, ignoreCase = true) || it.title.contains(token, ignoreCase = true))
+        }
+    }
+
+    fun registerCompletedLocalFile(file: File, title: String): DownloadItem {
+        val id = UUID.randomUUID().toString()
+        val item = DownloadItem(
+            id = id,
+            title = title,
+            url = "file://${file.absolutePath}",
+            scheme = DownloadScheme.HTTP,
+            status = DownloadStatus.COMPLETED,
+            downloadedBytes = file.length(),
+            totalBytes = file.length(),
+            localPath = file.absolutePath,
+            supportsResume = false,
+        )
+        _downloads.update { listOf(item) + it }
+        saveMeta(item)
+        postNotification(item)
+        return item
+    }
+
     private fun startHttpDownload(initialItem: DownloadItem) {
         activeJobs[initialItem.id]?.cancel()
         val job = scope.launch {
@@ -353,7 +383,7 @@ class DownloadManager(
                 ?: "Torrent download"
         }
         val segment = Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() }
-        return segment ?: "streamforge_${System.currentTimeMillis()}.mp4"
+        return segment ?: "alonetube_${System.currentTimeMillis()}.mp4"
     }
 
     private fun sanitizeFileName(name: String): String =

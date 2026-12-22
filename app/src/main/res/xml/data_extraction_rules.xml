@@ -5,15 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="streamforge_auth_vault.xml" />
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="database" path="." />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="streamforge_auth_vault.xml" />
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="database" path="." />
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -63,6 +63,7 @@ enum class YouTubeMode(val label: String) {
 data class CustomDownloadSheetState(
     val initialTitle: String = "",
     val initialUrl: String = "",
+    val initialAudioOnly: Boolean = false,
     val isLoadingFormats: Boolean = false,
     val videoInfo: VideoInfo? = null,
     val formatError: String? = null,
@@ -182,6 +183,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     val isPlayerLocked: StateFlow<Boolean> = _isPlayerLocked.asStateFlow()
 
     private var sleepTimerJob: Job? = null
+    private val autoQueuedVideoIds = mutableSetOf<String>()
 
     val curatedStreams: List<CuratedSampleStream> = listOf(
         CuratedSampleStream(
@@ -550,13 +552,18 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openCustomDownloadForUrl(rawUrl: String, fallbackTitle: String = "AloneTube Video") {
+    fun openCustomDownloadForUrl(
+        rawUrl: String,
+        fallbackTitle: String = "AloneTube Video",
+        audioOnly: Boolean = false,
+    ) {
         val detected = SourceDetector.detect(rawUrl)
         val vid = detected.videoId
         if (vid != null) {
             _customDownloadState.value = CustomDownloadSheetState(
                 initialTitle = fallbackTitle,
                 initialUrl = rawUrl,
+                initialAudioOnly = audioOnly,
                 isLoadingFormats = true,
             )
             viewModelScope.launch {
@@ -572,11 +579,19 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         )
                         val infoSorted = info.copy(formats = ranked)
                         val hasDirect = infoSorted.formats.isNotEmpty()
+                        val bestUrl = if (audioOnly) {
+                            infoSorted.formats.firstOrNull { it.hasAudio && !it.hasVideo }?.url
+                                ?: infoSorted.formats.firstOrNull { it.hasAudio }?.url
+                                ?: rawUrl
+                        } else {
+                            infoSorted.formats.firstOrNull { it.hasVideo && it.hasAudio }?.url
+                                ?: infoSorted.formats.firstOrNull()?.url
+                                ?: rawUrl
+                        }
                         _customDownloadState.value = CustomDownloadSheetState(
                             initialTitle = infoSorted.title,
-                            initialUrl = infoSorted.formats.firstOrNull { it.hasVideo && it.hasAudio }?.url
-                                ?: infoSorted.formats.firstOrNull()?.url
-                                ?: rawUrl,
+                            initialUrl = bestUrl,
+                            initialAudioOnly = audioOnly,
                             isLoadingFormats = false,
                             videoInfo = infoSorted,
                             formatError = if (hasDirect) null else (
@@ -589,6 +604,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         _customDownloadState.value = CustomDownloadSheetState(
                             initialTitle = fallbackTitle,
                             initialUrl = rawUrl,
+                            initialAudioOnly = audioOnly,
                             isLoadingFormats = false,
                             formatError = err.localizedMessage ?: "Could not fetch YouTube formats. Paste a direct URL below.",
                         )
@@ -597,8 +613,105 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             _customDownloadState.value = CustomDownloadSheetState(
                 initialTitle = fallbackTitle,
+                initialAudioOnly = audioOnly,
                 initialUrl = if (SourceDetector.isSafeWebUrl(rawUrl) && !rawUrl.contains("m.youtube.com")) rawUrl else "",
             )
+        }
+    }
+
+    fun autoDownloadIfEligible(rawUrl: String) {
+        if (!preferences.value.autoOfflineDownloadEnabled) return
+        val detected = SourceDetector.detect(rawUrl)
+        val vid = detected.videoId ?: return
+        if (!autoQueuedVideoIds.add(vid)) return
+        if (downloadManager.hasDownloadMatching(vid)) return
+
+        viewModelScope.launch {
+            innerTube.player(vid)
+                .onSuccess { info ->
+                    val cap = preferences.value.preferredMaxQuality.maxHeight
+                    val best = info.formats
+                        .filter { it.hasVideo && it.hasAudio }
+                        .sortedWith(
+                            compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                .thenByDescending { it.bitrate },
+                        )
+                        .firstOrNull()
+                        ?: info.formats.firstOrNull()
+                    if (best != null) {
+                        val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
+                        val prefix = if (isShort) "Short" else "Video"
+                        val safeStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
+                        val ext = if (best.mimeType.contains("webm", true)) "webm" else "mp4"
+                        downloadManager.enqueue(best.url, "${prefix}_${safeStem}_${vid}.$ext")
+                        _statusBanner.value = "Auto-saving offline: ${info.title}"
+                    }
+                }
+        }
+    }
+
+    fun extractAudioFromDownload(item: DownloadItem) {
+        val source = java.io.File(item.localPath)
+        if (!source.exists()) {
+            _statusBanner.value = "Source video file not found on disk"
+            return
+        }
+        val stem = item.title.substringBeforeLast('.').ifBlank { "audio" }
+        val outFile = java.io.File(downloadManager.getDownloadsDirectory(), "${stem}_audio.m4a")
+        _statusBanner.value = "Extracting audio from ${item.title}…"
+        viewModelScope.launch {
+            com.example.streamforge.download.AudioExtractor.extractAudioToM4a(source, outFile)
+                .onSuccess { audioFile ->
+                    downloadManager.registerCompletedLocalFile(audioFile, "${stem}.m4a")
+                    _statusBanner.value = "Saved offline audio: ${stem}.m4a"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Audio extraction failed: ${err.localizedMessage ?: "Unsupported codec"}"
+                }
+        }
+    }
+
+    fun openCurrentInBackgroundPlayer(context: Context, rawUrl: String) {
+        val detected = SourceDetector.detect(rawUrl)
+        val vid = detected.videoId
+        if (vid == null) {
+            if (SourceDetector.isSafePlaybackUrl(rawUrl) && !rawUrl.contains("youtube.com", ignoreCase = true)) {
+                launchPlayer(
+                    context,
+                    MediaLaunchRequest(url = rawUrl, title = "Background Stream", sourceLabel = "Background"),
+                )
+            } else {
+                _statusBanner.value = "Open a video or Short first to switch to the Background Player"
+            }
+            return
+        }
+        _statusBanner.value = "Opening in Background Player…"
+        viewModelScope.launch {
+            innerTube.player(vid)
+                .onSuccess { info ->
+                    val best = info.formats.firstOrNull { it.hasVideo && it.hasAudio }
+                        ?: info.formats.firstOrNull { it.hasAudio }
+                        ?: info.formats.firstOrNull()
+                    if (best != null) {
+                        launchPlayer(
+                            context,
+                            MediaLaunchRequest(
+                                url = best.url,
+                                title = info.title,
+                                subtitle = "${info.channelName} • ${best.qualityLabel}",
+                                artworkUrl = info.thumbnailUrl,
+                                sourceLabel = "Background",
+                                videoId = info.videoId,
+                            ),
+                        )
+                    } else {
+                        _statusBanner.value = info.playabilityReason ?: "No direct stream available for Background Player"
+                    }
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Background Player error: ${err.localizedMessage ?: "Try again"}"
+                }
         }
     }
 
@@ -776,6 +889,17 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             prefsStore.setOfflineMode(enabled)
             _statusBanner.value = if (enabled) "Offline mode ON — using cache & offline downloads" else "Online mode restored"
+        }
+    }
+
+    fun setAutoOfflineDownloadEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoOfflineDownload(enabled)
+            _statusBanner.value = if (enabled) {
+                "Auto-save ON — videos & Shorts you play will download offline"
+            } else {
+                "Auto-save OFF"
+            }
         }
     }
 

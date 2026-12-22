@@ -309,6 +309,7 @@ data class AppPreferences(
     val backgroundPlayEnabled: Boolean = true,
     val pipEnabled: Boolean = true,
     val offlineModeEnabled: Boolean = false,
+    val autoOfflineDownloadEnabled: Boolean = false,
     val preferredMaxQuality: VideoQualityCap = VideoQualityCap.UHD8K,
     val desktopSite: Boolean = false,
     val textZoomPercent: Int = 100,

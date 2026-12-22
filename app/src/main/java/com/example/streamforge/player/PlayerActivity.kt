@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
@@ -21,7 +22,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -233,6 +234,11 @@ class PlayerActivity : ComponentActivity() {
                     if (playbackState == Player.STATE_READY) {
                         playerError = null
                     }
+                    updatePipParams()
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    updatePipParams()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -267,9 +273,27 @@ class PlayerActivity : ComponentActivity() {
         controller.playWhenReady = true
     }
 
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val shouldAuto = pipEnabled && mediaController?.isPlaying == true
+            buildPipParams(shouldAuto)?.let { runCatching { setPictureInPictureParams(it) } }
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (pipEnabled && mediaController?.isPlaying == true) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && pipEnabled && mediaController?.isPlaying == true) {
             enterPipIfSupported()
         }
     }
@@ -277,10 +301,7 @@ class PlayerActivity : ComponentActivity() {
     private fun enterPipIfSupported() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+                buildPipParams(pipEnabled)?.let { enterPictureInPictureMode(it) }
             }
         }
     }
@@ -350,6 +371,10 @@ private fun PlayerScreen(
     var speed by remember { mutableFloatStateOf(1.0f) }
     var localBanner by remember(skippedNotice) { mutableStateOf(skippedNotice) }
 
+    BackHandler(enabled = controlsLocked) {
+        // Block Back button completely while play-time lock is active
+    }
+
     LaunchedEffect(localBanner) {
         if (localBanner != null) {
             delay(2600)
@@ -390,7 +415,12 @@ private fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
-                        detectTapGestures { /* Swallow accidental touches while locked */ }
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
                     },
             )
         }
@@ -431,81 +461,111 @@ private fun PlayerScreen(
             }
         }
 
-        // Top overlay chrome (hidden in PiP)
+        // Top overlay chrome (hidden in PiP; only Unlock button remains while locked)
         AnimatedVisibility(
             visible = !isInPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent),
-                        ),
-                    )
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (controlsLocked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("player_back_button"),
+                    Surface(
+                        onClick = { controlsLocked = false },
+                        color = Color.Black.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .testTag("player_lock_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                         Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Text(
-                                    text = sourceLabel.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                            if (subtitle.isNotBlank()) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (sponsorCount > 0) {
-                                Text(
-                                    text = "• $sponsorCount skip segments",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "Unlock controls",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text("Unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent),
+                            ),
+                        )
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("player_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        text = sourceLabel.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (sponsorCount > 0) {
+                                    Text(
+                                        text = "• $sponsorCount skip segments",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                            }
+                        }
 
-                    if (!controlsLocked) {
                         IconButton(
                             onClick = {
                                 speed = when (speed) {
@@ -555,20 +615,19 @@ private fun PlayerScreen(
                                 tint = Color.White,
                             )
                         }
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { controlsLocked = !controlsLocked },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Color.White.copy(alpha = 0.16f),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.testTag("player_lock_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (controlsLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                            contentDescription = if (controlsLocked) "Unlock controls" else "Lock controls",
-                        )
+                        FilledTonalIconButton(
+                            onClick = { controlsLocked = true },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color.White.copy(alpha = 0.16f),
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.testTag("player_lock_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Lock controls",
+                            )
+                        }
                     }
                 }
             }

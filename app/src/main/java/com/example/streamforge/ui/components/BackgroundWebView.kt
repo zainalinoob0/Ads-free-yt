@@ -28,4 +28,21 @@ class BackgroundWebView(context: Context) : WebView(context) {
             super.dispatchWindowVisibilityChanged(visibility)
         }
     }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        if (backgroundPlayEnabled && (visibility == View.GONE || visibility == View.INVISIBLE)) {
+            super.onVisibilityChanged(changedView, View.VISIBLE)
+        } else {
+            super.onVisibilityChanged(changedView, visibility)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (backgroundPlayEnabled && !hasWindowFocus) {
+            // Keep renderer convinced window stays active for uninterrupted audio playback
+            super.onWindowFocusChanged(true)
+        } else {
+            super.onWindowFocusChanged(hasWindowFocus)
+        }
+    }
 }

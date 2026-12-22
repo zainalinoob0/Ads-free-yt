@@ -20,9 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -32,6 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +65,7 @@ fun CustomDownloadDialog(
     isLoadingFormats: Boolean = false,
     formatError: String? = null,
     videoInfo: VideoInfo? = null,
+    initialAudioOnly: Boolean = false,
     customSites: List<CustomDownloadSite> = emptyList(),
     onOpenCustomSite: ((CustomDownloadSite, String) -> Unit)? = null,
     onAddCustomSite: ((name: String, urlTemplate: String) -> Unit)? = null,
@@ -67,31 +73,47 @@ fun CustomDownloadDialog(
     onConfirmDownload: (url: String, fileName: String, safTreeUri: Uri?) -> Unit,
 ) {
     val context = LocalContext.current
-    var fileName by remember(initialTitle, videoInfo) {
+    var audioOnlyMode by remember(initialAudioOnly) { mutableStateOf(initialAudioOnly) }
+    val filteredFormats = remember(availableFormats, audioOnlyMode) {
+        if (audioOnlyMode) {
+            availableFormats.filter { it.hasAudio && !it.hasVideo }
+                .sortedByDescending { it.bitrate }
+                .ifEmpty { availableFormats.filter { it.hasAudio } }
+        } else {
+            availableFormats.filter { it.hasVideo }.ifEmpty { availableFormats }
+        }
+    }
+
+    var fileName by remember(initialTitle, videoInfo, audioOnlyMode) {
         val base = (videoInfo?.title ?: initialTitle)
             .replace(Regex("[^A-Za-z0-9._ -]"), "_")
             .trim()
             .take(64)
-            .ifEmpty { "alonetube_video" }
-        mutableStateOf(if (base.contains('.')) base else "$base.mp4")
+            .ifEmpty { "alonetube_media" }
+        val ext = if (audioOnlyMode) "m4a" else "mp4"
+        val stem = base.substringBeforeLast('.').ifBlank { base }
+        mutableStateOf("$stem.$ext")
     }
     var customUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var selectedFormat by remember(availableFormats) {
-        mutableStateOf(availableFormats.firstOrNull { it.hasVideo && it.hasAudio } ?: availableFormats.firstOrNull())
+    var selectedFormat by remember(filteredFormats, audioOnlyMode) {
+        mutableStateOf(
+            if (audioOnlyMode) filteredFormats.firstOrNull()
+            else filteredFormats.firstOrNull { it.hasVideo && it.hasAudio } ?: filteredFormats.firstOrNull(),
+        )
     }
     var pickedFolderUri by remember { mutableStateOf<Uri?>(null) }
-    var pickedFolderLabel by remember { mutableStateOf("App Downloads (default)") }
+    var pickedFolderLabel by remember { mutableStateOf("App Offline Library (default)") }
     var showAddSiteDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedFormat) {
+    LaunchedEffect(selectedFormat, audioOnlyMode) {
         val fmt = selectedFormat ?: return@LaunchedEffect
         customUrl = fmt.url
         val ext = when {
+            audioOnlyMode || (fmt.hasAudio && !fmt.hasVideo) -> if (fmt.mimeType.contains("webm", true)) "webm" else "m4a"
             fmt.mimeType.contains("webm", ignoreCase = true) -> "webm"
-            fmt.hasAudio && !fmt.hasVideo -> "m4a"
             else -> "mp4"
         }
-        val stem = fileName.substringBeforeLast('.').ifBlank { "video" }
+        val stem = fileName.substringBeforeLast('.').ifBlank { "alonetube" }
         fileName = "${stem}_${fmt.qualityLabel.replace(' ', '_')}.$ext"
     }
 
@@ -131,6 +153,30 @@ fun CustomDownloadDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Video / Video-to-Audio Mode Selector
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = !audioOnlyMode,
+                        onClick = { audioOnlyMode = false },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = {
+                            Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Video") },
+                        modifier = Modifier.testTag("dl_mode_video"),
+                    )
+                    SegmentedButton(
+                        selected = audioOnlyMode,
+                        onClick = { audioOnlyMode = true },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {
+                            Icon(Icons.Filled.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Audio Only") },
+                        modifier = Modifier.testTag("dl_mode_audio"),
+                    )
+                }
+
                 if (isLoadingFormats) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -138,22 +184,22 @@ fun CustomDownloadDialog(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(
-                            text = "Fetching available YouTube qualities…",
+                            text = if (audioOnlyMode) "Fetching audio bitrates…" else "Fetching available YouTube qualities…",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
 
-                if (availableFormats.isNotEmpty()) {
+                if (filteredFormats.isNotEmpty()) {
                     Text(
-                        text = "Quality / Format",
+                        text = if (audioOnlyMode) "Audio Quality / Format" else "Video Quality / Format",
                         style = MaterialTheme.typography.labelLarge,
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        availableFormats.take(16).forEach { fmt ->
+                        filteredFormats.take(16).forEach { fmt ->
                             val isSelected = selectedFormat?.itag == fmt.itag
                             val typeTag = when {
                                 fmt.hasVideo && fmt.hasAudio -> "A+V"

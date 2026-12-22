@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +52,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Public
@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -134,10 +135,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             StreamForgeTheme(darkTheme = prefs.darkTheme) {
+                LaunchedEffect(prefs.pipEnabled) { syncPipParams() }
                 StreamForgeRoot(
                     viewModel = viewModel,
                     isInPip = isInPip,
                     onEnterPip = ::enterAppPip,
+                    onSyncPip = ::syncPipParams,
                 )
             }
         }
@@ -149,11 +152,33 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    fun syncPipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val prefs = viewModel.preferences.value
+            val tab = viewModel.selectedTab.value
+            val shouldAuto = prefs.pipEnabled && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+            buildPipParams(shouldAuto)?.let { runCatching { setPictureInPictureParams(it) } }
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val prefs = viewModel.preferences.value
         val tab = viewModel.selectedTab.value
-        if (prefs.pipEnabled && !isInPip && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            prefs.pipEnabled && !isInPip && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+        ) {
             enterAppPip()
         }
     }
@@ -169,9 +194,7 @@ class MainActivity : ComponentActivity() {
     fun enterAppPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPip) {
             runCatching {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
+                val params = buildPipParams(viewModel.preferences.value.pipEnabled) ?: return
                 enterPictureInPictureMode(params)
             }.onFailure {
                 viewModel.postBanner("Picture-in-Picture is not supported on this device")
@@ -204,6 +227,7 @@ private fun StreamForgeRoot(
     viewModel: StreamForgeViewModel,
     isInPip: Boolean,
     onEnterPip: () -> Unit,
+    onSyncPip: () -> Unit,
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -251,10 +275,11 @@ private fun StreamForgeRoot(
     var menuFracX by remember { mutableFloatStateOf(1f) }
     var menuFracY by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(selectedTab, prefs.pipEnabled) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
+        onSyncPip()
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -368,6 +393,11 @@ private fun StreamForgeRoot(
         }
     }
 
+    // Registered after navigation BackHandler so Back is completely blocked while locked
+    BackHandler(enabled = isPlayerLocked) {
+        // Swallow system Back press while play-time lock is active
+    }
+
     // Hide floating menu in Settings header or Picture-in-Picture
     val showMenu = !isInPip && !isPlayerLocked && !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
@@ -387,7 +417,8 @@ private fun StreamForgeRoot(
             val containerWidthPx = constraints.maxWidth.toFloat()
             val containerHeightPx = constraints.maxHeight.toFloat()
             val density = LocalDensity.current
-            val menuTouchSizePx = with(density) { 48.dp.toPx() }
+            val menuTouchWidthPx = with(density) { if (videoActive || musicActive) 96.dp.toPx() else 48.dp.toPx() }
+            val menuTouchHeightPx = with(density) { 48.dp.toPx() }
             val menuMarginPx = with(density) { 6.dp.toPx() }
 
             YouTubeScreen(
@@ -435,6 +466,8 @@ private fun StreamForgeRoot(
                     viewModel.enqueueDownload(fmt.url, "${info.title}_${fmt.qualityLabel}.mp4")
                 },
                 onEnterPip = onEnterPip,
+                onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
+                isInPip = isInPip,
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(if (videoActive) 2f else 0f)
@@ -459,6 +492,8 @@ private fun StreamForgeRoot(
                     },
                     onSaveCookies = viewModel::saveBrowserCookies,
                     onEnterPip = onEnterPip,
+                    onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
+                    isInPip = isInPip,
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(if (musicActive) 2f else 0f)
@@ -602,6 +637,7 @@ private fun StreamForgeRoot(
                                 viewModel.postBanner("File not found on disk")
                             }
                         },
+                        onExtractAudio = viewModel::extractAudioFromDownload,
                         onToggleAdBlock = viewModel::setAdBlockEnabled,
                         onToggleHtmlStrip = viewModel::setHtmlStripEnabled,
                         onAddCustomRule = viewModel::addCustomBlockRule,
@@ -612,6 +648,7 @@ private fun StreamForgeRoot(
                         onToggleSponsorSkip = viewModel::setSponsorSkip,
                         onTogglePip = viewModel::setPipEnabled,
                         onToggleOfflineMode = viewModel::setOfflineModeEnabled,
+                        onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
                         onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
                         onToggleBlockShorts = viewModel::setBlockShortsEnabled,
@@ -676,14 +713,19 @@ private fun StreamForgeRoot(
                 }
             }
 
-            // Play-time screen lock overlay (blocks accidental touches on video/music)
+            // Play-time screen lock overlay (blocks ALL taps, drags, scrolls, and back presses)
             if (isPlayerLocked && !isInPip && (videoActive || musicActive)) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(12f)
                         .pointerInput(Unit) {
-                            detectTapGestures { /* Swallow accidental taps while locked */ }
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
                         },
                 ) {
                     Surface(
@@ -716,10 +758,10 @@ private fun StreamForgeRoot(
                 }
             }
 
-            // Moveable floating 3-dot all-options menu (drag anywhere on screen)
+            // Moveable floating pill: visible Lock button (while playing) + 3-dot all-options menu
             if (showMenu) {
-                val maxOffsetX = (containerWidthPx - menuTouchSizePx - menuMarginPx).coerceAtLeast(menuMarginPx)
-                val maxOffsetY = (containerHeightPx - menuTouchSizePx - menuMarginPx).coerceAtLeast(menuMarginPx)
+                val maxOffsetX = (containerWidthPx - menuTouchWidthPx - menuMarginPx).coerceAtLeast(menuMarginPx)
+                val maxOffsetY = (containerHeightPx - menuTouchHeightPx - menuMarginPx).coerceAtLeast(menuMarginPx)
                 val currentX = (menuMarginPx + (maxOffsetX - menuMarginPx) * menuFracX).coerceIn(menuMarginPx, maxOffsetX)
                 val currentY = (menuMarginPx + (maxOffsetY - menuMarginPx) * menuFracY).coerceIn(menuMarginPx, maxOffsetY)
 
@@ -737,31 +779,75 @@ private fun StreamForgeRoot(
                             }
                         },
                 ) {
-                    TopRightAllOptionsMenu(
-                        selectedTab = selectedTab,
-                        sleepTimerMin = sleepTimerMin,
-                        desktopSite = prefs.desktopSite,
-                        backgroundPlayEnabled = prefs.backgroundPlayEnabled,
-                        offlineModeEnabled = prefs.offlineModeEnabled,
-                        offlineReadyCount = offlineReadyCount,
-                        preferredMaxQuality = prefs.preferredMaxQuality,
-                        adBlockedCount = adBlockStats.blockedCount,
-                        customDownloadSites = customDownloadSites,
-                        useFloatingBackdrop = true,
-                        onActionClick = ::handleToolbarAction,
-                        onOpenOfflineLibrary = {
-                            viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
-                            viewModel.selectTab(MainTab.FORGE)
-                        },
-                        onToggleOfflineMode = { viewModel.setOfflineModeEnabled(!prefs.offlineModeEnabled) },
-                        onToggleBackgroundPlay = { viewModel.setBackgroundPlayEnabled(!prefs.backgroundPlayEnabled) },
-                        onEnterPip = onEnterPip,
-                        onLockScreen = { viewModel.setPlayerLocked(true) },
-                        onOpenQualityDialog = { showQualityDialog = true },
-                        onOpenCustomDownloadSite = { site ->
-                            viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
-                        },
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    ) {
+                        if (videoActive || musicActive) {
+                            IconButton(
+                                onClick = { viewModel.setPlayerLocked(true) },
+                                modifier = Modifier.testTag("quick_lock_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .background(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                                            shape = CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "Lock screen during playback",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        TopRightAllOptionsMenu(
+                            selectedTab = selectedTab,
+                            sleepTimerMin = sleepTimerMin,
+                            desktopSite = prefs.desktopSite,
+                            backgroundPlayEnabled = prefs.backgroundPlayEnabled,
+                            offlineModeEnabled = prefs.offlineModeEnabled,
+                            autoOfflineDownloadEnabled = prefs.autoOfflineDownloadEnabled,
+                            offlineReadyCount = offlineReadyCount,
+                            preferredMaxQuality = prefs.preferredMaxQuality,
+                            adBlockedCount = adBlockStats.blockedCount,
+                            customDownloadSites = customDownloadSites,
+                            useFloatingBackdrop = true,
+                            onActionClick = ::handleToolbarAction,
+                            onDownloadAudio = {
+                                requestNotificationsIfNeeded()
+                                viewModel.openCustomDownloadForUrl(
+                                    currentActiveMediaUrl(),
+                                    if (selectedTab == MainTab.MUSIC) "YouTube Music Audio" else "YouTube Audio",
+                                    audioOnly = true,
+                                )
+                            },
+                            onOpenBackgroundPlayer = {
+                                viewModel.openCurrentInBackgroundPlayer(context, currentActiveMediaUrl())
+                            },
+                            onOpenOfflineLibrary = {
+                                viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
+                                viewModel.selectTab(MainTab.FORGE)
+                            },
+                            onToggleOfflineMode = { viewModel.setOfflineModeEnabled(!prefs.offlineModeEnabled) },
+                            onToggleAutoOfflineDownload = {
+                                requestNotificationsIfNeeded()
+                                viewModel.setAutoOfflineDownloadEnabled(!prefs.autoOfflineDownloadEnabled)
+                            },
+                            onToggleBackgroundPlay = { viewModel.setBackgroundPlayEnabled(!prefs.backgroundPlayEnabled) },
+                            onEnterPip = onEnterPip,
+                            onLockScreen = { viewModel.setPlayerLocked(true) },
+                            onOpenQualityDialog = { showQualityDialog = true },
+                            onOpenCustomDownloadSite = { site ->
+                                viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -884,6 +970,7 @@ private fun StreamForgeRoot(
             isLoadingFormats = dlState.isLoadingFormats,
             formatError = dlState.formatError,
             videoInfo = dlState.videoInfo,
+            initialAudioOnly = dlState.initialAudioOnly,
             customSites = customDownloadSites,
             onOpenCustomSite = { site, mediaUrl -> viewModel.openCustomDownloadSite(site, mediaUrl) },
             onAddCustomSite = viewModel::addCustomDownloadSite,
@@ -904,14 +991,18 @@ private fun TopRightAllOptionsMenu(
     desktopSite: Boolean,
     backgroundPlayEnabled: Boolean,
     offlineModeEnabled: Boolean,
+    autoOfflineDownloadEnabled: Boolean,
     offlineReadyCount: Int,
     preferredMaxQuality: VideoQualityCap,
     adBlockedCount: Int,
     customDownloadSites: List<CustomDownloadSite>,
     useFloatingBackdrop: Boolean,
     onActionClick: (ToolbarAction) -> Unit,
+    onDownloadAudio: () -> Unit,
+    onOpenBackgroundPlayer: () -> Unit,
     onOpenOfflineLibrary: () -> Unit,
     onToggleOfflineMode: () -> Unit,
+    onToggleAutoOfflineDownload: () -> Unit,
     onToggleBackgroundPlay: () -> Unit,
     onEnterPip: () -> Unit,
     onLockScreen: () -> Unit,
@@ -991,10 +1082,18 @@ private fun TopRightAllOptionsMenu(
                     onToggleBackgroundPlay()
                 },
             )
+            DropdownMenuItem(
+                text = { Text("Play in Background Player") },
+                leadingIcon = { Icon(Icons.Filled.SmartDisplay, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onOpenBackgroundPlayer()
+                },
+            )
             HorizontalDivider()
             // Downloads & Offline
             DropdownMenuItem(
-                text = { Text("Download for Offline") },
+                text = { Text("Download Video") },
                 leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
                 onClick = {
                     menuExpanded = false
@@ -1002,8 +1101,24 @@ private fun TopRightAllOptionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Offline Videos ($offlineReadyCount saved)") },
+                text = { Text("Download Audio (M4A)") },
+                leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onDownloadAudio()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (autoOfflineDownloadEnabled) "Auto-Save Offline: ON" else "Auto-Save Offline: OFF") },
                 leadingIcon = { Icon(Icons.Filled.OfflinePin, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onToggleAutoOfflineDownload()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Offline Library ($offlineReadyCount saved)") },
+                leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
                 onClick = {
                     menuExpanded = false
                     onOpenOfflineLibrary()

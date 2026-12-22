@@ -46,6 +46,7 @@ class PreferencesStore(private val context: Context) {
         val DISABLE_AUTOPLAY = booleanPreferencesKey("disable_autoplay")
         val DESKTOP_SITE = booleanPreferencesKey("desktop_site")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
+        val AUTO_OFFLINE_DOWNLOAD = booleanPreferencesKey("auto_offline_download")
         val PREFERRED_MAX_QUALITY = stringPreferencesKey("preferred_max_quality")
         val TEXT_ZOOM = intPreferencesKey("text_zoom")
         val TOOLBAR_POSITION = stringPreferencesKey("toolbar_position")
@@ -77,6 +78,7 @@ class PreferencesStore(private val context: Context) {
             disableAutoplay = prefs[Keys.DISABLE_AUTOPLAY] ?: true,
             desktopSite = prefs[Keys.DESKTOP_SITE] ?: false,
             offlineModeEnabled = prefs[Keys.OFFLINE_MODE] ?: false,
+            autoOfflineDownloadEnabled = prefs[Keys.AUTO_OFFLINE_DOWNLOAD] ?: false,
             preferredMaxQuality = runCatching {
                 VideoQualityCap.valueOf(prefs[Keys.PREFERRED_MAX_QUALITY] ?: VideoQualityCap.UHD8K.name)
             }.getOrDefault(VideoQualityCap.UHD8K),
@@ -195,6 +197,10 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.OFFLINE_MODE] = enabled }
     }
 
+    suspend fun setAutoOfflineDownload(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_OFFLINE_DOWNLOAD] = enabled }
+    }
+
     suspend fun setPreferredMaxQuality(quality: VideoQualityCap) {
         context.streamForgeDataStore.edit { it[Keys.PREFERRED_MAX_QUALITY] = quality.name }
     }
@@ -297,6 +303,7 @@ class PreferencesStore(private val context: Context) {
             .put("backgroundPlayEnabled", p.backgroundPlayEnabled)
             .put("pipEnabled", p.pipEnabled)
             .put("offlineModeEnabled", p.offlineModeEnabled)
+            .put("autoOfflineDownloadEnabled", p.autoOfflineDownloadEnabled)
             .put("preferredMaxQuality", p.preferredMaxQuality.name)
             .put("desktopSite", p.desktopSite)
             .put("textZoomPercent", p.textZoomPercent)
@@ -331,6 +338,7 @@ class PreferencesStore(private val context: Context) {
             if (o.has("backgroundPlayEnabled")) prefs[Keys.BACKGROUND_PLAY] = o.optBoolean("backgroundPlayEnabled", true)
             if (o.has("pipEnabled")) prefs[Keys.PIP_ENABLED] = o.optBoolean("pipEnabled", true)
             if (o.has("offlineModeEnabled")) prefs[Keys.OFFLINE_MODE] = o.optBoolean("offlineModeEnabled", false)
+            if (o.has("autoOfflineDownloadEnabled")) prefs[Keys.AUTO_OFFLINE_DOWNLOAD] = o.optBoolean("autoOfflineDownloadEnabled", false)
             if (o.has("preferredMaxQuality")) {
                 runCatching { VideoQualityCap.valueOf(o.getString("preferredMaxQuality")) }
                     .getOrNull()?.let { prefs[Keys.PREFERRED_MAX_QUALITY] = it.name }

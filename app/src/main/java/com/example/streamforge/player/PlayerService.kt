@@ -26,7 +26,7 @@ class PlayerService : MediaSessionService() {
         super.onCreate()
         val app = application as StreamForgeApp
         val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-            .setUserAgent("StreamForge/1.0 (Android)")
+            .setUserAgent("AloneTube/1.0 (Android)")
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -37,6 +37,7 @@ class PlayerService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         val launchIntent = Intent(this, PlayerActivity::class.java)

@@ -176,6 +176,7 @@ fun SettingsHubScreen(
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
+    onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -261,6 +262,7 @@ fun SettingsHubScreen(
                 onToggleBackgroundPlay = onToggleBackgroundPlay,
                 onTogglePip = onTogglePip,
                 onToggleOfflineMode = onToggleOfflineMode,
+                onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onSetPreferredMaxQuality = onSetPreferredMaxQuality,
                 onToggleDesktopSite = onToggleDesktopSite,
                 onSetTextZoom = onSetTextZoom,
@@ -461,6 +463,7 @@ private fun PreferencesSubPage(
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
+    onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -509,6 +512,8 @@ private fun PreferencesSubPage(
                 SettingsSwitchRow(Icons.Filled.PictureInPictureAlt, "Picture-in-picture", "Keep video playing in a floating window.", prefs.pipEnabled, onTogglePip)
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.CloudOff, "Offline mode", "Prefer cached pages & downloaded files.", prefs.offlineModeEnabled, onToggleOfflineMode)
+                SettingsDivider()
+                SettingsSwitchRow(Icons.Filled.FileDownload, "Auto-save videos & Shorts offline", "Automatically queues played videos & Shorts for offline saving.", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)
             }

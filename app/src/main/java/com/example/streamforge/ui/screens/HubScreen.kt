@@ -26,12 +26,15 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -122,6 +125,7 @@ fun HubScreen(
     onResumeDownload: (String) -> Unit,
     onRemoveDownload: (String) -> Unit,
     onPlayDownload: (DownloadItem) -> Unit,
+    onExtractAudio: (DownloadItem) -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
     onToggleHtmlStrip: (Boolean) -> Unit,
     onAddCustomRule: (String) -> Unit,
@@ -132,6 +136,7 @@ fun HubScreen(
     onToggleSponsorSkip: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
+    onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
@@ -190,6 +195,7 @@ fun HubScreen(
             onToggleBackgroundPlay = onToggleBackgroundPlay,
             onTogglePip = onTogglePip,
             onToggleOfflineMode = onToggleOfflineMode,
+            onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
             onSetPreferredMaxQuality = onSetPreferredMaxQuality,
             onToggleDesktopSite = onToggleDesktopSite,
             onSetTextZoom = onSetTextZoom,
@@ -271,12 +277,15 @@ fun HubScreen(
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
                 offlineModeEnabled = preferences.offlineModeEnabled,
+                autoOfflineDownloadEnabled = preferences.autoOfflineDownloadEnabled,
                 onToggleOfflineMode = onToggleOfflineMode,
+                onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onEnqueue = onEnqueueDownload,
                 onPause = onPauseDownload,
                 onResume = onResumeDownload,
                 onRemove = onRemoveDownload,
                 onPlay = onPlayDownload,
+                onExtractAudio = onExtractAudio,
             )
             HubSubTab.ADBLOCK -> AdBlockSection(
                 stats = adBlockStats,
@@ -479,19 +488,39 @@ private fun PluginsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
     offlineModeEnabled: Boolean,
+    autoOfflineDownloadEnabled: Boolean,
     onToggleOfflineMode: (Boolean) -> Unit,
+    onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onEnqueue: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onRemove: (String) -> Unit,
     onPlay: (DownloadItem) -> Unit,
+    onExtractAudio: (DownloadItem) -> Unit,
 ) {
     var linkInput by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf("ALL") }
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
+
+    fun isAudioItem(item: DownloadItem): Boolean {
+        val lower = (item.title + " " + item.localPath).lowercase()
+        return lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".aac") ||
+            lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.contains("audio")
+    }
+
+    val filteredDownloads = remember(downloads, filterMode) {
+        when (filterMode) {
+            "VIDEO" -> downloads.filter { !isAudioItem(it) && it.status == DownloadStatus.COMPLETED }
+            "AUDIO" -> downloads.filter { isAudioItem(it) }
+            "SAVING" -> downloads.filter { it.status != DownloadStatus.COMPLETED }
+            else -> downloads
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -589,17 +618,78 @@ private fun DownloadsSection(
             }
         }
 
-        if (downloads.isEmpty()) {
+        item {
+            Surface(
+                color = if (autoOfflineDownloadEnabled) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FileDownload,
+                        contentDescription = null,
+                        tint = if (autoOfflineDownloadEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-save videos & Shorts",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "Automatically queues played videos & Shorts for offline play",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoOfflineDownloadEnabled,
+                        onCheckedChange = onToggleAutoOfflineDownload,
+                        modifier = Modifier.testTag("downloads_auto_save_switch"),
+                    )
+                }
+            }
+        }
+
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "ALL" to "All (${downloads.size})",
+                    "VIDEO" to "Video (${downloads.count { !isAudioItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "AUDIO" to "Audio (${downloads.count { isAudioItem(it) }})",
+                    "SAVING" to "Saving (${downloads.count { it.status != DownloadStatus.COMPLETED }})",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = filterMode == key,
+                        onClick = { filterMode = key },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("downloads_filter_${key.lowercase()}"),
+                    )
+                }
+            }
+        }
+
+        if (filteredDownloads.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.Filled.Download,
-                    title = "Download queue is empty",
+                    title = if (downloads.isEmpty()) "Download queue is empty" else "No matching items",
                     message = "Queue any direct HTTP(S) media file, magnet link, or plugin:// URI from Library, YouTube, or the box above.",
                     accent = MaterialTheme.colorScheme.error,
                 )
             }
         } else {
-            items(downloads, key = { it.id }) { item ->
+            items(filteredDownloads, key = { it.id }) { item ->
                 val progress = if (item.totalBytes > 0L) {
                     (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
                 } else 0f
@@ -672,15 +762,36 @@ private fun DownloadsSection(
                             )
                         }
                         if (item.status == DownloadStatus.COMPLETED) {
+                            val isAudio = isAudioItem(item)
                             Spacer(Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = { onPlay(item) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("download_play_offline_${item.id}"),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play Offline")
+                                OutlinedButton(
+                                    onClick = { onPlay(item) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("download_play_offline_${item.id}"),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isAudio) "Play Audio" else "Play Offline")
+                                }
+                                if (!isAudio) {
+                                    OutlinedButton(
+                                        onClick = { onExtractAudio(item) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("download_extract_audio_${item.id}"),
+                                    ) {
+                                        Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("To Audio")
+                                    }
+                                }
                             }
                         }
                         if (!item.errorMessage.isNullOrBlank()) {
