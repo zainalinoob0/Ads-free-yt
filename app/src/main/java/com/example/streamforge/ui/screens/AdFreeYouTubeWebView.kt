@@ -8,6 +8,7 @@ import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -17,6 +18,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,11 +32,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -232,6 +238,58 @@ private fun buildNouTubeInjectionJs(
 ): String {
     val cssBuilder = StringBuilder()
 
+    // Always remove annoying "Tap to unmute" overlays & mobile website app-upsell chrome
+    cssBuilder.append(
+        """
+        .ytp-unmute,
+        .ytp-unmute-inner,
+        .ytp-muted-autoplay-indicator,
+        .ytm-unmute-button,
+        button[aria-label*="Unmute" i],
+        ytm-mealbar-promo-renderer,
+        ytm-app-upsell-promo,
+        ytm-upsell-dialog-renderer,
+        ytm-open-in-app-button,
+        .open-app-button,
+        .smartbanner,
+        ytd-popup-container tp-yt-paper-dialog:has(yt-upsell-dialog-renderer) {
+          display: none !important;
+          visibility: hidden !important;
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
+        body.sf-watch-mode ytm-mobile-topbar-renderer,
+        body.sf-watch-mode ytm-pivot-bar-renderer {
+          display: none !important;
+        }
+        body.sf-watch-mode #player-container-id {
+          top: 0 !important;
+        }
+        body.sf-pip-mode,
+        html.sf-pip-mode {
+          overflow: hidden !important;
+          background: #000000 !important;
+        }
+        body.sf-pip-mode *:not(:has(video)):not(video) {
+          visibility: hidden !important;
+        }
+        body.sf-pip-mode video {
+          visibility: visible !important;
+          position: fixed !important;
+          inset: 0 !important;
+          top: 0 !important;
+          left: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: 100vw !important;
+          max-height: 100vh !important;
+          object-fit: contain !important;
+          background: #000000 !important;
+          z-index: 2147483647 !important;
+        }
+        """.trimIndent(),
+    )
+
     if (prefs.adBlockEnabled) {
         cssBuilder.append(
             """
@@ -430,18 +488,77 @@ private fun buildNouTubeInjectionJs(
         } catch (_) {}
       }
 
+      window.__sfSetPipMode = function(enabled) {
+        try {
+          if (enabled) {
+            document.documentElement.classList.add('sf-pip-mode');
+            document.body.classList.add('sf-pip-mode');
+            const v = document.querySelector('video');
+            if (v) v.play().catch(() => {});
+          } else {
+            document.documentElement.classList.remove('sf-pip-mode');
+            document.body.classList.remove('sf-pip-mode');
+          }
+        } catch (_) {}
+      };
+
+      function syncAppChromeMode() {
+        try {
+          const isWatch = location.pathname.indexOf('/watch') === 0;
+          if (document.body) {
+            if (isWatch) document.body.classList.add('sf-watch-mode');
+            else document.body.classList.remove('sf-watch-mode');
+          }
+        } catch (_) {}
+      }
+
+      function reportPlayingState() {
+        try {
+          const videos = Array.from(document.querySelectorAll('video'));
+          const anyPlaying = videos.some(v => !v.paused && !v.ended && v.readyState >= 2);
+          if (window.__sfLastPlayingState !== anyPlaying) {
+            window.__sfLastPlayingState = anyPlaying;
+            if (window.AloneTubeBridge && typeof window.AloneTubeBridge.onPlaybackStateChanged === 'function') {
+              window.AloneTubeBridge.onPlaybackStateChanged(anyPlaying);
+            }
+          }
+        } catch (_) {}
+      }
+
+      function forceUnmuteIfNotAd(adActive) {
+        if (adActive) return;
+        try {
+          const unmuteBtn = document.querySelector('.ytp-unmute, .ytm-unmute-button, button[aria-label*="Unmute" i]');
+          if (unmuteBtn) unmuteBtn.click();
+          const video = document.querySelector('video');
+          if (video) {
+            if (video.muted) video.muted = false;
+            if (video.volume === 0) video.volume = 1.0;
+          }
+        } catch (_) {}
+      }
+
+      syncAppChromeMode();
       applyPreferredQuality();
+      reportPlayingState();
+
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
+        document.addEventListener('play', reportPlayingState, true);
+        document.addEventListener('playing', () => { reportPlayingState(); forceUnmuteIfNotAd(false); }, true);
+        document.addEventListener('pause', reportPlayingState, true);
+        document.addEventListener('ended', reportPlayingState, true);
+        document.addEventListener('loadeddata', () => forceUnmuteIfNotAd(false), true);
+
         let lastSlowTick = 0;
         let adWasMuted = false;
         setInterval(() => {
           try {
+            const player = document.querySelector('.html5-video-player');
+            const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
             if (window.__sfBlockAds) {
               const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button');
               if (skipBtn) skipBtn.click();
-              const player = document.querySelector('.html5-video-player');
-              const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
               const video = document.querySelector('video');
               if (adActive && video) {
                 if (!adWasMuted && !video.muted) {
@@ -459,6 +576,11 @@ private fun buildNouTubeInjectionJs(
                 if (video.playbackRate > 4) video.playbackRate = 1;
               }
             }
+            if (!adActive) {
+              forceUnmuteIfNotAd(false);
+            }
+            syncAppChromeMode();
+            reportPlayingState();
             const now = Date.now();
             if (now - lastSlowTick > 1400) {
               lastSlowTick = now;
@@ -498,6 +620,8 @@ fun AdFreeYouTubeWebView(
     onOpenCustomDownload: (String) -> Unit,
     onSaveCookies: () -> Unit,
     onEnterPip: (() -> Unit)? = null,
+    onOpenInAppPlayer: ((String) -> Unit)? = null,
+    onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
     onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
@@ -518,7 +642,22 @@ fun AdFreeYouTubeWebView(
     var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
     var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
     var fullscreenLocked by remember { mutableStateOf(false) }
+    var showFullscreenUnlockPill by remember { mutableStateOf(true) }
+    var unlockRevealCounter by remember { mutableIntStateOf(0) }
+    var isVideoPlaying by remember { mutableStateOf(false) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isInPip, webViewRef) {
+        val flag = if (isInPip) "true" else "false"
+        webViewRef?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode($flag);", null)
+    }
+
+    LaunchedEffect(fullscreenLocked, unlockRevealCounter) {
+        if (fullscreenLocked && showFullscreenUnlockPill) {
+            kotlinx.coroutines.delay(3500L)
+            showFullscreenUnlockPill = false
+        }
+    }
 
     fun exitFullscreen() {
         customFullscreenCallback?.onCustomViewHidden()
@@ -681,6 +820,18 @@ fun AdFreeYouTubeWebView(
                         }
                     }
                     val webViewInstance = this
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onPlaybackStateChanged(playing: Boolean) {
+                                post {
+                                    isVideoPlaying = playing
+                                    onPlaybackStateChanged?.invoke(playing)
+                                }
+                            }
+                        },
+                        "AloneTubeBridge",
+                    )
                     CookieManager.getInstance().apply {
                         setAcceptCookie(true)
                         setAcceptThirdPartyCookies(webViewInstance, true)
@@ -829,16 +980,35 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // True full-screen HTML5 video dialog with floating Lock, PiP, Download & Exit controls
+    // True full-screen HTML5 video dialog with Back, Lock (Back-to-reveal Unlock), PiP, In-App Player, Download & Exit
     val fsView = customFullscreenView
     if (fsView != null) {
         Dialog(
-            onDismissRequest = { if (!fullscreenLocked) exitFullscreen() },
+            onDismissRequest = {
+                if (fullscreenLocked) {
+                    showFullscreenUnlockPill = true
+                    unlockRevealCounter += 1
+                } else {
+                    exitFullscreen()
+                }
+            },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
             ),
         ) {
+            // Intercept Back inside Dialog window: reveal Lock/Unlock when locked, exit fullscreen otherwise
+            BackHandler(enabled = true) {
+                if (fullscreenLocked) {
+                    showFullscreenUnlockPill = true
+                    unlockRevealCounter += 1
+                } else {
+                    exitFullscreen()
+                }
+            }
+
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                 AndroidView(
                     factory = { ctx ->
@@ -863,40 +1033,75 @@ fun AdFreeYouTubeWebView(
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val isDown = event.changes.any { it.pressed && !it.previousPressed }
+                                        if (isDown) {
+                                            showFullscreenUnlockPill = true
+                                            unlockRevealCounter += 1
+                                        }
                                         event.changes.forEach { it.consume() }
                                     }
                                 }
                             },
                     )
-                    Surface(
-                        onClick = { fullscreenLocked = false },
-                        color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(999.dp),
+                    AnimatedVisibility(
+                        visible = showFullscreenUnlockPill,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(12.dp)
-                            .testTag("yt_fullscreen_unlock_button"),
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            onClick = { fullscreenLocked = false },
+                            color = Color.Black.copy(alpha = 0.82f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("yt_fullscreen_unlock_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.LockOpen,
-                                contentDescription = "Unlock fullscreen controls",
-                                tint = Color.White,
-                            )
-                            Text("Unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = "Unlock fullscreen controls",
+                                    tint = Color.White,
+                                )
+                                Text(
+                                    text = "Locked • Tap to Unlock",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
                         }
                     }
                 } else {
+                    // Top-left Back button so user can go back directly from fullscreen
+                    IconButton(
+                        onClick = { exitFullscreen() },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .testTag("yt_fullscreen_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Go back from fullscreen",
+                            tint = Color.White,
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(
-                            onClick = { fullscreenLocked = true },
+                            onClick = {
+                                fullscreenLocked = true
+                                showFullscreenUnlockPill = true
+                                unlockRevealCounter += 1
+                            },
                             modifier = Modifier
                                 .background(Color.Black.copy(alpha = 0.65f), CircleShape)
                                 .testTag("yt_fullscreen_lock_button"),
@@ -907,7 +1112,24 @@ fun AdFreeYouTubeWebView(
                                 tint = Color.White,
                             )
                         }
-                        if (onEnterPip != null) {
+                        if (onOpenInAppPlayer != null) {
+                            IconButton(
+                                onClick = {
+                                    exitFullscreen()
+                                    onOpenInAppPlayer(currentUrl)
+                                },
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                    .testTag("yt_fullscreen_native_player_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SmartDisplay,
+                                    contentDescription = "Play in app player",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                        if (onEnterPip != null && isVideoPlaying) {
                             IconButton(
                                 onClick = {
                                     val wv = webViewRef

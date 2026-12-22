@@ -300,6 +300,10 @@ class PlayerActivity : ComponentActivity() {
 
     private fun enterPipIfSupported() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (mediaController?.isPlaying != true) {
+                skippedNotice = "Play a video first to use Picture-in-Picture"
+                return
+            }
             runCatching {
                 buildPipParams(pipEnabled)?.let { enterPictureInPictureMode(it) }
             }
@@ -368,11 +372,22 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     var controlsLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(true) }
+    var unlockRevealCounter by remember { mutableStateOf(0) }
     var speed by remember { mutableFloatStateOf(1.0f) }
     var localBanner by remember(skippedNotice) { mutableStateOf(skippedNotice) }
 
     BackHandler(enabled = controlsLocked) {
-        // Block Back button completely while play-time lock is active
+        // Pressing Back while locked reveals the Unlock / Lock control pill
+        showUnlockPill = true
+        unlockRevealCounter += 1
+    }
+
+    LaunchedEffect(controlsLocked, unlockRevealCounter) {
+        if (controlsLocked && showUnlockPill) {
+            delay(3500L)
+            showUnlockPill = false
+        }
     }
 
     LaunchedEffect(localBanner) {
@@ -418,6 +433,10 @@ private fun PlayerScreen(
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    showUnlockPill = true
+                                    unlockRevealCounter += 1
+                                }
                                 event.changes.forEach { it.consume() }
                             }
                         }
@@ -469,32 +488,38 @@ private fun PlayerScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             if (controlsLocked) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                AnimatedVisibility(
+                    visible = showUnlockPill,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
                 ) {
-                    Surface(
-                        onClick = { controlsLocked = false },
-                        color = Color.Black.copy(alpha = 0.78f),
-                        shape = RoundedCornerShape(999.dp),
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .testTag("player_lock_button"),
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            onClick = { controlsLocked = false },
+                            color = Color.Black.copy(alpha = 0.82f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .testTag("player_lock_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.LockOpen,
-                                contentDescription = "Unlock controls",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text("Unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = "Unlock controls",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text("Locked • Tap to Unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -616,7 +641,11 @@ private fun PlayerScreen(
                             )
                         }
                         FilledTonalIconButton(
-                            onClick = { controlsLocked = true },
+                            onClick = {
+                                controlsLocked = true
+                                showUnlockPill = true
+                                unlockRevealCounter += 1
+                            },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = Color.White.copy(alpha = 0.16f),
                                 contentColor = Color.White,

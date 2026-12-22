@@ -106,6 +106,8 @@ import androidx.compose.ui.unit.dp
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.model.CustomDownloadSite
+import com.example.streamforge.model.DownloadQuality
+import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.VideoQualityCap
@@ -177,6 +179,10 @@ fun SettingsHubScreen(
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
+    onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
+    onSetSmartStorageLimitMb: (Int) -> Unit,
+    onPickCustomDownloadFolder: (android.net.Uri) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -263,6 +269,10 @@ fun SettingsHubScreen(
                 onTogglePip = onTogglePip,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
+                onSetAutoDownloadQuality = onSetAutoDownloadQuality,
+                onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
+                onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
+                onPickCustomDownloadFolder = onPickCustomDownloadFolder,
                 onSetPreferredMaxQuality = onSetPreferredMaxQuality,
                 onToggleDesktopSite = onToggleDesktopSite,
                 onSetTextZoom = onSetTextZoom,
@@ -445,6 +455,7 @@ private fun SettingsRootPage(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PreferencesSubPage(
     prefs: AppPreferences,
@@ -464,10 +475,17 @@ private fun PreferencesSubPage(
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
+    onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
+    onSetSmartStorageLimitMb: (Int) -> Unit,
+    onPickCustomDownloadFolder: (android.net.Uri) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
 ) {
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> if (uri != null) onPickCustomDownloadFolder(uri) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -516,6 +534,57 @@ private fun PreferencesSubPage(
                 SettingsSwitchRow(Icons.Filled.FileDownload, "Auto-save videos & Shorts offline", "Automatically queues played videos & Shorts for offline saving.", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)
+            }
+        }
+
+        item {
+            SettingsGroup(label = "AUTO-DOWNLOAD QUALITY & STORAGE") {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Download quality: ${prefs.autoDownloadQuality.label}", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DownloadQuality.entries.forEach { q ->
+                            AssistChip(
+                                onClick = { onSetAutoDownloadQuality(q) },
+                                label = { Text(if (prefs.autoDownloadQuality == q) "✓ ${q.label}" else q.label) },
+                            )
+                        }
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        StorageMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = prefs.autoDownloadStorageMode == mode,
+                                onClick = { onSetAutoDownloadStorageMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, StorageMode.entries.size),
+                            ) {
+                                Text(mode.label, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (prefs.autoDownloadStorageMode == StorageMode.SMART) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(500 to "500 MB", 1024 to "1 GB", 2048 to "2 GB", 5120 to "5 GB", 0 to "Unlimited").forEach { (mb, label) ->
+                                AssistChip(
+                                    onClick = { onSetSmartStorageLimitMb(mb) },
+                                    label = { Text(if (prefs.smartStorageLimitMb == mb) "✓ $label" else label) },
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { folderPicker.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Choose folder: ${prefs.customDownloadFolderLabel}")
+                        }
+                    }
+                }
             }
         }
 

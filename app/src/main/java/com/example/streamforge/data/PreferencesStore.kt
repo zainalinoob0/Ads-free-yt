@@ -9,9 +9,11 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DEFAULT_TOOLBAR_BUTTONS
+import com.example.streamforge.model.DownloadQuality
 import com.example.streamforge.model.HistoryEntry
 import com.example.streamforge.model.RssChannel
 import com.example.streamforge.model.SourceType
+import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.VideoQualityCap
@@ -47,6 +49,11 @@ class PreferencesStore(private val context: Context) {
         val DESKTOP_SITE = booleanPreferencesKey("desktop_site")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val AUTO_OFFLINE_DOWNLOAD = booleanPreferencesKey("auto_offline_download")
+        val AUTO_DOWNLOAD_QUALITY = stringPreferencesKey("auto_download_quality")
+        val AUTO_DOWNLOAD_STORAGE_MODE = stringPreferencesKey("auto_download_storage_mode")
+        val SMART_STORAGE_LIMIT_MB = intPreferencesKey("smart_storage_limit_mb")
+        val CUSTOM_DOWNLOAD_FOLDER_URI = stringPreferencesKey("custom_download_folder_uri")
+        val CUSTOM_DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("custom_download_folder_label")
         val PREFERRED_MAX_QUALITY = stringPreferencesKey("preferred_max_quality")
         val TEXT_ZOOM = intPreferencesKey("text_zoom")
         val TOOLBAR_POSITION = stringPreferencesKey("toolbar_position")
@@ -79,6 +86,15 @@ class PreferencesStore(private val context: Context) {
             desktopSite = prefs[Keys.DESKTOP_SITE] ?: false,
             offlineModeEnabled = prefs[Keys.OFFLINE_MODE] ?: false,
             autoOfflineDownloadEnabled = prefs[Keys.AUTO_OFFLINE_DOWNLOAD] ?: false,
+            autoDownloadQuality = runCatching {
+                DownloadQuality.valueOf(prefs[Keys.AUTO_DOWNLOAD_QUALITY] ?: DownloadQuality.HD720.name)
+            }.getOrDefault(DownloadQuality.HD720),
+            autoDownloadStorageMode = runCatching {
+                StorageMode.valueOf(prefs[Keys.AUTO_DOWNLOAD_STORAGE_MODE] ?: StorageMode.SMART.name)
+            }.getOrDefault(StorageMode.SMART),
+            smartStorageLimitMb = prefs[Keys.SMART_STORAGE_LIMIT_MB] ?: 1024,
+            customDownloadFolderUri = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_URI]?.takeIf { it.isNotBlank() },
+            customDownloadFolderLabel = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "App Storage",
             preferredMaxQuality = runCatching {
                 VideoQualityCap.valueOf(prefs[Keys.PREFERRED_MAX_QUALITY] ?: VideoQualityCap.UHD8K.name)
             }.getOrDefault(VideoQualityCap.UHD8K),
@@ -201,6 +217,25 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.AUTO_OFFLINE_DOWNLOAD] = enabled }
     }
 
+    suspend fun setAutoDownloadQuality(quality: DownloadQuality) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_QUALITY] = quality.name }
+    }
+
+    suspend fun setAutoDownloadStorageMode(mode: StorageMode) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_STORAGE_MODE] = mode.name }
+    }
+
+    suspend fun setSmartStorageLimitMb(limitMb: Int) {
+        context.streamForgeDataStore.edit { it[Keys.SMART_STORAGE_LIMIT_MB] = limitMb.coerceAtLeast(0) }
+    }
+
+    suspend fun setCustomDownloadFolder(uri: String?, label: String) {
+        context.streamForgeDataStore.edit {
+            it[Keys.CUSTOM_DOWNLOAD_FOLDER_URI] = uri.orEmpty()
+            it[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] = label.ifBlank { "Custom Folder" }
+        }
+    }
+
     suspend fun setPreferredMaxQuality(quality: VideoQualityCap) {
         context.streamForgeDataStore.edit { it[Keys.PREFERRED_MAX_QUALITY] = quality.name }
     }
@@ -304,6 +339,9 @@ class PreferencesStore(private val context: Context) {
             .put("pipEnabled", p.pipEnabled)
             .put("offlineModeEnabled", p.offlineModeEnabled)
             .put("autoOfflineDownloadEnabled", p.autoOfflineDownloadEnabled)
+            .put("autoDownloadQuality", p.autoDownloadQuality.name)
+            .put("autoDownloadStorageMode", p.autoDownloadStorageMode.name)
+            .put("smartStorageLimitMb", p.smartStorageLimitMb)
             .put("preferredMaxQuality", p.preferredMaxQuality.name)
             .put("desktopSite", p.desktopSite)
             .put("textZoomPercent", p.textZoomPercent)
@@ -339,6 +377,17 @@ class PreferencesStore(private val context: Context) {
             if (o.has("pipEnabled")) prefs[Keys.PIP_ENABLED] = o.optBoolean("pipEnabled", true)
             if (o.has("offlineModeEnabled")) prefs[Keys.OFFLINE_MODE] = o.optBoolean("offlineModeEnabled", false)
             if (o.has("autoOfflineDownloadEnabled")) prefs[Keys.AUTO_OFFLINE_DOWNLOAD] = o.optBoolean("autoOfflineDownloadEnabled", false)
+            if (o.has("autoDownloadQuality")) {
+                runCatching { DownloadQuality.valueOf(o.getString("autoDownloadQuality")) }
+                    .getOrNull()?.let { prefs[Keys.AUTO_DOWNLOAD_QUALITY] = it.name }
+            }
+            if (o.has("autoDownloadStorageMode")) {
+                runCatching { StorageMode.valueOf(o.getString("autoDownloadStorageMode")) }
+                    .getOrNull()?.let { prefs[Keys.AUTO_DOWNLOAD_STORAGE_MODE] = it.name }
+            }
+            if (o.has("smartStorageLimitMb")) {
+                prefs[Keys.SMART_STORAGE_LIMIT_MB] = o.optInt("smartStorageLimitMb", 1024).coerceAtLeast(0)
+            }
             if (o.has("preferredMaxQuality")) {
                 runCatching { VideoQualityCap.valueOf(o.getString("preferredMaxQuality")) }
                     .getOrNull()?.let { prefs[Keys.PREFERRED_MAX_QUALITY] = it.name }

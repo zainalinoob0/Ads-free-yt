@@ -27,12 +27,15 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,6 +45,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -63,9 +69,11 @@ import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.model.CuratedSampleStream
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DownloadItem
+import com.example.streamforge.model.DownloadQuality
 import com.example.streamforge.model.DownloadStatus
 import com.example.streamforge.model.HistoryEntry
 import com.example.streamforge.model.PluginInfo
+import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.TorrentItem
@@ -137,6 +145,10 @@ fun HubScreen(
     onTogglePip: (Boolean) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
+    onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
+    onSetSmartStorageLimitMb: (Int) -> Unit,
+    onPickCustomDownloadFolder: (Uri) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
@@ -196,6 +208,10 @@ fun HubScreen(
             onTogglePip = onTogglePip,
             onToggleOfflineMode = onToggleOfflineMode,
             onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
+            onSetAutoDownloadQuality = onSetAutoDownloadQuality,
+            onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
+            onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
+            onPickCustomDownloadFolder = onPickCustomDownloadFolder,
             onSetPreferredMaxQuality = onSetPreferredMaxQuality,
             onToggleDesktopSite = onToggleDesktopSite,
             onSetTextZoom = onSetTextZoom,
@@ -222,6 +238,7 @@ fun HubScreen(
             edgePadding = 16.dp,
             containerColor = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(end = 92.dp),
         ) {
             HubSubTab.entries.forEach { tab ->
                 Tab(
@@ -276,10 +293,13 @@ fun HubScreen(
             )
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
-                offlineModeEnabled = preferences.offlineModeEnabled,
-                autoOfflineDownloadEnabled = preferences.autoOfflineDownloadEnabled,
+                preferences = preferences,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
+                onSetAutoDownloadQuality = onSetAutoDownloadQuality,
+                onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
+                onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
+                onPickCustomDownloadFolder = onPickCustomDownloadFolder,
                 onEnqueue = onEnqueueDownload,
                 onPause = onPauseDownload,
                 onResume = onResumeDownload,
@@ -492,10 +512,13 @@ private fun PluginsSection(
 @Composable
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
-    offlineModeEnabled: Boolean,
-    autoOfflineDownloadEnabled: Boolean,
+    preferences: AppPreferences,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
+    onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
+    onSetSmartStorageLimitMb: (Int) -> Unit,
+    onPickCustomDownloadFolder: (Uri) -> Unit,
     onEnqueue: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -503,9 +526,19 @@ private fun DownloadsSection(
     onPlay: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
 ) {
+    val offlineModeEnabled = preferences.offlineModeEnabled
+    val autoOfflineDownloadEnabled = preferences.autoOfflineDownloadEnabled
     var linkInput by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") }
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
+    val usedBytes = remember(downloads) {
+        downloads.filter { it.status == DownloadStatus.COMPLETED }.sumOf { it.downloadedBytes }
+    }
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) onPickCustomDownloadFolder(uri)
+    }
 
     fun isAudioItem(item: DownloadItem): Boolean {
         val lower = (item.title + " " + item.localPath).lowercase()
@@ -513,9 +546,13 @@ private fun DownloadsSection(
             lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.contains("audio")
     }
 
+    fun isShortItem(item: DownloadItem): Boolean =
+        item.isShort || item.title.startsWith("Short_", ignoreCase = true)
+
     val filteredDownloads = remember(downloads, filterMode) {
         when (filterMode) {
-            "VIDEO" -> downloads.filter { !isAudioItem(it) && it.status == DownloadStatus.COMPLETED }
+            "VIDEO" -> downloads.filter { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+            "SHORTS" -> downloads.filter { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
             "AUDIO" -> downloads.filter { isAudioItem(it) }
             "SAVING" -> downloads.filter { it.status != DownloadStatus.COMPLETED }
             else -> downloads
@@ -621,39 +658,128 @@ private fun DownloadsSection(
         item {
             Surface(
                 color = if (autoOfflineDownloadEnabled) {
-                    MaterialTheme.colorScheme.tertiaryContainer
+                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
                 } else {
                     MaterialTheme.colorScheme.surfaceContainer
                 },
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.FileDownload,
-                        contentDescription = null,
-                        tint = if (autoOfflineDownloadEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto-save videos & Shorts",
-                            style = MaterialTheme.typography.titleSmall,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = null,
+                            tint = if (autoOfflineDownloadEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-save videos & Shorts",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = "Automatically saves played videos & Shorts offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = autoOfflineDownloadEnabled,
+                            onCheckedChange = onToggleAutoOfflineDownload,
+                            modifier = Modifier.testTag("downloads_auto_save_switch"),
+                        )
+                    }
+
+                    Text(
+                        text = "Download quality: ${preferences.autoDownloadQuality.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DownloadQuality.entries.forEach { q ->
+                            FilterChip(
+                                selected = preferences.autoDownloadQuality == q,
+                                onClick = { onSetAutoDownloadQuality(q) },
+                                label = { Text(q.label) },
+                                modifier = Modifier.testTag("dl_quality_${q.name.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Filled.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Automatically queues played videos & Shorts for offline play",
+                            text = "Storage (${formatBytes(usedBytes)} saved)",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        StorageMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = preferences.autoDownloadStorageMode == mode,
+                                onClick = { onSetAutoDownloadStorageMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, StorageMode.entries.size),
+                                modifier = Modifier.testTag("dl_storage_${mode.name.lowercase()}"),
+                            ) {
+                                Text(mode.label, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (preferences.autoDownloadStorageMode == StorageMode.SMART) {
+                        Text(
+                            text = "Smart Storage auto-clears oldest auto-saved videos when reaching the cap.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                500 to "500 MB",
+                                1024 to "1 GB",
+                                2048 to "2 GB",
+                                5120 to "5 GB",
+                                0 to "Unlimited",
+                            ).forEach { (mb, label) ->
+                                FilterChip(
+                                    selected = preferences.smartStorageLimitMb == mb,
+                                    onClick = { onSetSmartStorageLimitMb(mb) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("dl_cap_$mb"),
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { folderPicker.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dl_pick_custom_folder_btn"),
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Folder: ${preferences.customDownloadFolderLabel}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    Switch(
-                        checked = autoOfflineDownloadEnabled,
-                        onCheckedChange = onToggleAutoOfflineDownload,
-                        modifier = Modifier.testTag("downloads_auto_save_switch"),
-                    )
                 }
             }
         }
@@ -665,7 +791,8 @@ private fun DownloadsSection(
             ) {
                 listOf(
                     "ALL" to "All (${downloads.size})",
-                    "VIDEO" to "Video (${downloads.count { !isAudioItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "VIDEO" to "Video (${downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "SHORTS" to "Shorts (${downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
                     "AUDIO" to "Audio (${downloads.count { isAudioItem(it) }})",
                     "SAVING" to "Saving (${downloads.count { it.status != DownloadStatus.COMPLETED }})",
                 ).forEach { (key, label) ->
@@ -710,9 +837,18 @@ private fun DownloadsSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusPill(text = item.scheme.name, color = MaterialTheme.colorScheme.primary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    StatusPill(
+                                        text = if (isShortItem(item)) "SHORT" else if (isAudioItem(item)) "AUDIO" else item.scheme.name,
+                                        color = if (isShortItem(item)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    )
                                     StatusPill(text = item.status.name, color = badgeColor)
+                                    if (item.qualityLabel.isNotBlank()) {
+                                        StatusPill(text = item.qualityLabel, color = MaterialTheme.colorScheme.secondary)
+                                    }
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -729,6 +865,10 @@ private fun DownloadsSection(
                             } else if (item.status == DownloadStatus.DOWNLOADING) {
                                 IconButton(onClick = { onPause(item.id) }) {
                                     Icon(Icons.Filled.Pause, contentDescription = "Pause download")
+                                }
+                            } else if (item.status == DownloadStatus.FAILED) {
+                                IconButton(onClick = { onResume(item.id) }) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Retry download", tint = MaterialTheme.colorScheme.secondary)
                                 }
                             } else {
                                 IconButton(onClick = { onResume(item.id) }) {

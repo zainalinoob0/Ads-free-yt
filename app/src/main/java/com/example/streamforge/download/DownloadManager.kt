@@ -66,6 +66,11 @@ class DownloadManager(
         rawUrl: String,
         title: String? = null,
         safTreeUri: Uri? = null,
+        isShort: Boolean = false,
+        isAutoSaved: Boolean = false,
+        qualityLabel: String = "",
+        sourceUrl: String = "",
+        userAgent: String? = null,
     ): DownloadItem? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -85,6 +90,7 @@ class DownloadManager(
 
         val id = UUID.randomUUID().toString()
         val displayTitle = title?.takeIf { it.isNotBlank() } ?: deriveFilename(resolvedUrl, scheme)
+        val effectiveUa = userAgent ?: defaultUserAgentFor(resolvedUrl)
 
         val item = DownloadItem(
             id = id,
@@ -94,6 +100,11 @@ class DownloadManager(
             status = DownloadStatus.QUEUED,
             localPath = File(downloadsDir, sanitizeFileName(displayTitle)).absolutePath,
             safTreeUri = safTreeUri?.toString(),
+            isShort = isShort,
+            isAutoSaved = isAutoSaved,
+            qualityLabel = qualityLabel,
+            sourceUrl = sourceUrl.ifBlank { trimmed },
+            userAgent = effectiveUa,
         )
 
         _downloads.update { listOf(item) + it }
@@ -184,6 +195,52 @@ class DownloadManager(
         return item
     }
 
+    fun updateUrlAndResume(id: String, newUrl: String, newUserAgent: String?, qualityLabel: String = "") {
+        val updated = updateAndGet(id) {
+            it.copy(
+                url = newUrl,
+                userAgent = newUserAgent ?: defaultUserAgentFor(newUrl),
+                qualityLabel = qualityLabel.ifBlank { it.qualityLabel },
+                errorMessage = null,
+                status = DownloadStatus.QUEUED,
+            )
+        } ?: return
+        partFileFor(updated).delete()
+        saveMeta(updated)
+        startHttpDownload(updated)
+    }
+
+    fun getTotalUsedBytes(): Long {
+        val items = _downloads.value
+        return items.filter { it.status == DownloadStatus.COMPLETED }
+            .sumOf { maxOf(it.downloadedBytes, File(it.localPath).takeIf { f -> f.exists() }?.length() ?: 0L) }
+    }
+
+    fun enforceSmartStorageCap(limitBytes: Long) {
+        if (limitBytes <= 0L) return
+        var used = getTotalUsedBytes()
+        if (used <= limitBytes) return
+        // Prefer pruning oldest auto-saved items first so manual saves stay safe
+        val candidates = _downloads.value
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .sortedWith(compareByDescending<DownloadItem> { it.isAutoSaved }.thenBy { it.createdAtMs })
+        for (item in candidates) {
+            if (used <= limitBytes) break
+            val size = File(item.localPath).takeIf { it.exists() }?.length() ?: item.downloadedBytes
+            cancelAndRemove(item.id)
+            used -= size
+        }
+    }
+
+    private fun defaultUserAgentFor(url: String): String? {
+        val lower = url.lowercase()
+        return if (lower.contains("googlevideo.com")) {
+            com.example.streamforge.net.InnerTube.lastActiveUserAgent
+        } else {
+            "AloneTube/1.0 (Android)"
+        }
+    }
+
     private fun startHttpDownload(initialItem: DownloadItem) {
         activeJobs[initialItem.id]?.cancel()
         val job = scope.launch {
@@ -199,16 +256,43 @@ class DownloadManager(
             }
 
             runCatching {
-                val reqBuilder = Request.Builder().url(initialItem.url)
-                if (existingOffset > 0L) {
-                    reqBuilder.header("Range", "bytes=$existingOffset-")
-                    initialItem.etag?.let { reqBuilder.header("If-Range", it) }
+                val isGoogleVideo = initialItem.url.contains("googlevideo.com", ignoreCase = true)
+                val uaCandidates = buildList {
+                    initialItem.userAgent?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    if (isGoogleVideo) {
+                        addAll(com.example.streamforge.net.InnerTube.fallbackUserAgents)
+                    } else {
+                        add("AloneTube/1.0 (Android)")
+                    }
+                }.distinct()
+
+                var activeRes: okhttp3.Response? = null
+                var lastErr = "Download failed"
+                for (ua in uaCandidates) {
+                    val reqBuilder = Request.Builder()
+                        .url(initialItem.url)
+                        .header("User-Agent", ua)
+                        .header("Accept", "*/*")
+                    if (existingOffset > 0L) {
+                        reqBuilder.header("Range", "bytes=$existingOffset-")
+                        initialItem.etag?.let { reqBuilder.header("If-Range", it) }
+                    }
+                    val res = httpClient.newCall(reqBuilder.build()).execute()
+                    if (res.isSuccessful || res.code == 206) {
+                        activeRes = res
+                        break
+                    } else {
+                        lastErr = "HTTP ${res.code} ${res.message}"
+                        val code = res.code
+                        res.close()
+                        if (code != 403 && code != 416) {
+                            error(lastErr)
+                        }
+                    }
                 }
 
-                httpClient.newCall(reqBuilder.build()).execute().use { res ->
-                    if (!res.isSuccessful && res.code != 206) {
-                        error("HTTP ${res.code} ${res.message}")
-                    }
+                val res = activeRes ?: error(lastErr)
+                res.use {
                     val body = res.body ?: error("Empty response body")
                     val isPartial = res.code == 206
                     val etag = res.header("ETag") ?: initialItem.etag
@@ -326,6 +410,11 @@ class DownloadManager(
                     etag = o.optString("etag").takeIf { it.isNotBlank() },
                     supportsResume = o.optBoolean("supportsResume", false),
                     errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
+                    isShort = o.optBoolean("isShort", false),
+                    isAutoSaved = o.optBoolean("isAutoSaved", false),
+                    qualityLabel = o.optString("qualityLabel", ""),
+                    sourceUrl = o.optString("sourceUrl", ""),
+                    userAgent = o.optString("userAgent").takeIf { it.isNotBlank() },
                     createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
                 )
             }.getOrNull()
@@ -348,6 +437,11 @@ class DownloadManager(
                 .put("etag", item.etag.orEmpty())
                 .put("supportsResume", item.supportsResume)
                 .put("errorMessage", item.errorMessage.orEmpty())
+                .put("isShort", item.isShort)
+                .put("isAutoSaved", item.isAutoSaved)
+                .put("qualityLabel", item.qualityLabel)
+                .put("sourceUrl", item.sourceUrl)
+                .put("userAgent", item.userAgent.orEmpty())
                 .put("createdAtMs", item.createdAtMs)
             metaFileFor(item).writeText(json.toString())
         }

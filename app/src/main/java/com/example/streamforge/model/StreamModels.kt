@@ -37,6 +37,7 @@ data class VideoFormat(
     val hasVideo: Boolean,
     val hasAudio: Boolean,
     val contentLengthBytes: Long?,
+    val clientUserAgent: String? = null,
 )
 
 data class SponsorSegment(
@@ -135,6 +136,11 @@ data class DownloadItem(
     val etag: String? = null,
     val errorMessage: String? = null,
     val supportsResume: Boolean = false,
+    val isShort: Boolean = false,
+    val isAutoSaved: Boolean = false,
+    val qualityLabel: String = "",
+    val sourceUrl: String = "",
+    val userAgent: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -287,6 +293,21 @@ enum class VideoQualityCap(val label: String, val ytQualityKey: String, val maxH
     UHD8K("8K Max", "highres", 4320),
 }
 
+enum class StorageMode(val label: String) {
+    SMART("Smart Storage"),
+    CUSTOM("Custom Folder"),
+}
+
+enum class DownloadQuality(val label: String, val maxHeight: Int, val audioOnly: Boolean = false) {
+    AUDIO_ONLY("Audio", 0, audioOnly = true),
+    SD360("360p", 360),
+    SD480("480p", 480),
+    HD720("720p", 720),
+    HD1080("1080p", 1080),
+    QHD1440("2K", 1440),
+    UHD4K("4K", 2160),
+}
+
 data class AppPreferences(
     val darkTheme: Boolean = true,
     // Content & Ad Shield
@@ -310,6 +331,11 @@ data class AppPreferences(
     val pipEnabled: Boolean = true,
     val offlineModeEnabled: Boolean = false,
     val autoOfflineDownloadEnabled: Boolean = false,
+    val autoDownloadQuality: DownloadQuality = DownloadQuality.HD720,
+    val autoDownloadStorageMode: StorageMode = StorageMode.SMART,
+    val smartStorageLimitMb: Int = 1024,
+    val customDownloadFolderUri: String? = null,
+    val customDownloadFolderLabel: String = "App Storage",
     val preferredMaxQuality: VideoQualityCap = VideoQualityCap.UHD8K,
     val desktopSite: Boolean = false,
     val textZoomPercent: Int = 100,

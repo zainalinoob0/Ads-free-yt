@@ -25,7 +25,22 @@ class PlayerService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as StreamForgeApp
-        val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
+        val playerHttpClient = app.okHttpClient.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host.lowercase()
+                val updated = if (host.contains("googlevideo.com")) {
+                    req.newBuilder()
+                        .header("User-Agent", com.example.streamforge.net.InnerTube.lastActiveUserAgent)
+                        .header("Accept", "*/*")
+                        .build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .build()
+        val dataSourceFactory = OkHttpDataSource.Factory(playerHttpClient)
             .setUserAgent("AloneTube/1.0 (Android)")
 
         val audioAttributes = AudioAttributes.Builder()

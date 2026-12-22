@@ -15,6 +15,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +87,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,6 +105,7 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.streamforge.model.CustomDownloadSite
+import com.example.streamforge.model.DownloadItem
 import com.example.streamforge.model.DownloadStatus
 import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.SourceType
@@ -115,12 +120,14 @@ import com.example.streamforge.ui.screens.AccountsManagerSheet
 import com.example.streamforge.ui.screens.AdFreeYouTubeWebView
 import com.example.streamforge.ui.screens.FeedsScreen
 import com.example.streamforge.ui.screens.HubScreen
+import com.example.streamforge.ui.screens.OfflineLibraryScreen
 import com.example.streamforge.ui.screens.WebCommandType
 import com.example.streamforge.ui.screens.YOUTUBE_MUSIC_HOME_URL
 import com.example.streamforge.ui.screens.YouTubeScreen
 import com.example.ui.theme.StreamForgeTheme
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -167,7 +174,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val prefs = viewModel.preferences.value
             val tab = viewModel.selectedTab.value
-            val shouldAuto = prefs.pipEnabled && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+            val playing = viewModel.isMediaPlaying.value
+            val shouldAuto = prefs.pipEnabled && playing && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
             buildPipParams(shouldAuto)?.let { runCatching { setPictureInPictureParams(it) } }
         }
     }
@@ -176,8 +184,9 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         val prefs = viewModel.preferences.value
         val tab = viewModel.selectedTab.value
+        val playing = viewModel.isMediaPlaying.value
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            prefs.pipEnabled && !isInPip && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+            prefs.pipEnabled && playing && !isInPip && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
         ) {
             enterAppPip()
         }
@@ -193,6 +202,10 @@ class MainActivity : ComponentActivity() {
 
     fun enterAppPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPip) {
+            if (!viewModel.isMediaPlaying.value) {
+                viewModel.postBanner("Play a video first to use Picture-in-Picture")
+                return
+            }
             runCatching {
                 val params = buildPipParams(viewModel.preferences.value.pipEnabled) ?: return
                 enterPictureInPictureMode(params)
@@ -261,6 +274,7 @@ private fun StreamForgeRoot(
     val musicCommandEvent by viewModel.musicCommandEvent.collectAsStateWithLifecycle()
     val sleepTimerMin by viewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
     val isPlayerLocked by viewModel.isPlayerLocked.collectAsStateWithLifecycle()
+    val isMediaPlaying by viewModel.isMediaPlaying.collectAsStateWithLifecycle()
     val rssChannels by viewModel.rssChannels.collectAsStateWithLifecycle()
     val customDownloadSites by viewModel.customDownloadSites.collectAsStateWithLifecycle()
     val rssFeedResult by viewModel.rssFeedResult.collectAsStateWithLifecycle()
@@ -274,8 +288,40 @@ private fun StreamForgeRoot(
     var hasOpenedMusic by remember { mutableStateOf(false) }
     var menuFracX by remember { mutableFloatStateOf(1f) }
     var menuFracY by remember { mutableFloatStateOf(0f) }
+    var showUnlockPill by remember { mutableStateOf(true) }
+    var unlockRevealCounter by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(selectedTab, prefs.pipEnabled) {
+    fun lockScreenNow() {
+        viewModel.setPlayerLocked(true)
+        showUnlockPill = true
+        unlockRevealCounter += 1
+    }
+
+    fun playLocalDownload(item: DownloadItem) {
+        val path = item.localPath
+        if (path.isNotBlank() && File(path).exists()) {
+            viewModel.launchPlayer(
+                context,
+                MediaLaunchRequest(
+                    url = "file://$path",
+                    title = item.title,
+                    subtitle = if (item.qualityLabel.isNotBlank()) "Offline • ${item.qualityLabel}" else "Offline Download",
+                    sourceLabel = "Local",
+                ),
+            )
+        } else {
+            viewModel.postBanner("File not found on disk")
+        }
+    }
+
+    LaunchedEffect(isPlayerLocked, unlockRevealCounter) {
+        if (isPlayerLocked && showUnlockPill) {
+            delay(3500L)
+            showUnlockPill = false
+        }
+    }
+
+    LaunchedEffect(selectedTab, prefs.pipEnabled, isMediaPlaying) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
@@ -393,9 +439,10 @@ private fun StreamForgeRoot(
         }
     }
 
-    // Registered after navigation BackHandler so Back is completely blocked while locked
+    // Registered after navigation BackHandler so Back reveals the Unlock/Lock pill while locked
     BackHandler(enabled = isPlayerLocked) {
-        // Swallow system Back press while play-time lock is active
+        showUnlockPill = true
+        unlockRevealCounter += 1
     }
 
     // Hide floating menu in Settings header or Picture-in-Picture
@@ -466,6 +513,8 @@ private fun StreamForgeRoot(
                     viewModel.enqueueDownload(fmt.url, "${info.title}_${fmt.qualityLabel}.mp4")
                 },
                 onEnterPip = onEnterPip,
+                onOpenInAppPlayer = { url -> viewModel.openCurrentInBackgroundPlayer(context, url) },
+                onPlaybackStateChanged = viewModel::setMediaPlaying,
                 onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
                 isInPip = isInPip,
                 modifier = Modifier
@@ -492,6 +541,8 @@ private fun StreamForgeRoot(
                     },
                     onSaveCookies = viewModel::saveBrowserCookies,
                     onEnterPip = onEnterPip,
+                    onOpenInAppPlayer = { url -> viewModel.openCurrentInBackgroundPlayer(context, url) },
+                    onPlaybackStateChanged = viewModel::setMediaPlaying,
                     onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
                     isInPip = isInPip,
                     modifier = Modifier
@@ -499,6 +550,33 @@ private fun StreamForgeRoot(
                         .zIndex(if (musicActive) 2f else 0f)
                         .alpha(if (musicActive) 1f else 0f),
                 )
+            }
+
+            if (prefs.offlineModeEnabled && videoActive && !isInPip) {
+                val offlineUsedBytes = remember(downloads) { viewModel.getOfflineUsedBytes() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .zIndex(4f),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    OfflineLibraryScreen(
+                        downloads = downloads,
+                        preferences = prefs,
+                        usedBytes = offlineUsedBytes,
+                        onPlayOffline = ::playLocalDownload,
+                        onExtractAudio = viewModel::extractAudioFromDownload,
+                        onOpenDownloadsManager = {
+                            viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
+                            viewModel.selectTab(MainTab.FORGE)
+                        },
+                        onGoOnline = { viewModel.setOfflineModeEnabled(false) },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 780.dp),
+                    )
+                }
             }
 
             if (selectedTab == MainTab.FEEDS) {
@@ -621,22 +699,7 @@ private fun StreamForgeRoot(
                         onPauseDownload = viewModel::pauseDownload,
                         onResumeDownload = viewModel::resumeDownload,
                         onRemoveDownload = viewModel::removeDownload,
-                        onPlayDownload = { item ->
-                            val path = item.localPath
-                            if (path.isNotBlank() && File(path).exists()) {
-                                viewModel.launchPlayer(
-                                    context,
-                                    MediaLaunchRequest(
-                                        url = "file://$path",
-                                        title = item.title,
-                                        subtitle = "Offline Download",
-                                        sourceLabel = "Local",
-                                    ),
-                                )
-                            } else {
-                                viewModel.postBanner("File not found on disk")
-                            }
-                        },
+                        onPlayDownload = ::playLocalDownload,
                         onExtractAudio = viewModel::extractAudioFromDownload,
                         onToggleAdBlock = viewModel::setAdBlockEnabled,
                         onToggleHtmlStrip = viewModel::setHtmlStripEnabled,
@@ -649,6 +712,10 @@ private fun StreamForgeRoot(
                         onTogglePip = viewModel::setPipEnabled,
                         onToggleOfflineMode = viewModel::setOfflineModeEnabled,
                         onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
+                        onSetAutoDownloadQuality = viewModel::setAutoDownloadQuality,
+                        onSetAutoDownloadStorageMode = viewModel::setAutoDownloadStorageMode,
+                        onSetSmartStorageLimitMb = viewModel::setSmartStorageLimitMb,
+                        onPickCustomDownloadFolder = { uri -> viewModel.setCustomDownloadFolder(context, uri) },
                         onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
                         onToggleBlockShorts = viewModel::setBlockShortsEnabled,
@@ -678,8 +745,8 @@ private fun StreamForgeRoot(
                 }
             }
 
-            // Subtle offline status pill when Offline Mode is enabled
-            if (prefs.offlineModeEnabled && !isInPip && !isPlayerLocked && (videoActive || musicActive)) {
+            // Subtle offline status pill when Offline Mode is enabled on Music tab
+            if (prefs.offlineModeEnabled && !isInPip && !isPlayerLocked && musicActive) {
                 Surface(
                     onClick = {
                         viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
@@ -713,7 +780,7 @@ private fun StreamForgeRoot(
                 }
             }
 
-            // Play-time screen lock overlay (blocks ALL taps, drags, scrolls, and back presses)
+            // Play-time screen lock overlay (blocks ALL taps, drags, scrolls; tap or Back reveals Unlock pill)
             if (isPlayerLocked && !isInPip && (videoActive || musicActive)) {
                 Box(
                     modifier = Modifier
@@ -723,36 +790,46 @@ private fun StreamForgeRoot(
                             awaitPointerEventScope {
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                        showUnlockPill = true
+                                        unlockRevealCounter += 1
+                                    }
                                     event.changes.forEach { it.consume() }
                                 }
                             }
                         },
                 ) {
-                    Surface(
-                        onClick = { viewModel.setPlayerLocked(false) },
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
-                        shape = RoundedCornerShape(999.dp),
+                    AnimatedVisibility(
+                        visible = showUnlockPill,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 10.dp, end = 10.dp)
-                            .testTag("unlock_screen_button"),
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            onClick = { viewModel.setPlayerLocked(false) },
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("unlock_screen_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.LockOpen,
-                                contentDescription = "Unlock screen",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "Unlock",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = "Unlock screen",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Locked • Tap to Unlock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
@@ -783,9 +860,9 @@ private fun StreamForgeRoot(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        if (videoActive || musicActive) {
+                        if ((videoActive && !prefs.offlineModeEnabled) || musicActive) {
                             IconButton(
-                                onClick = { viewModel.setPlayerLocked(true) },
+                                onClick = ::lockScreenNow,
                                 modifier = Modifier.testTag("quick_lock_button"),
                             ) {
                                 Box(
@@ -841,7 +918,7 @@ private fun StreamForgeRoot(
                             },
                             onToggleBackgroundPlay = { viewModel.setBackgroundPlayEnabled(!prefs.backgroundPlayEnabled) },
                             onEnterPip = onEnterPip,
-                            onLockScreen = { viewModel.setPlayerLocked(true) },
+                            onLockScreen = ::lockScreenNow,
                             onOpenQualityDialog = { showQualityDialog = true },
                             onOpenCustomDownloadSite = { site ->
                                 viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())

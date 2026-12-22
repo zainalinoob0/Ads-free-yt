@@ -23,6 +23,61 @@ class InnerTube(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    companion object {
+        const val ANDROID_USER_AGENT = "com.google.android.youtube/20.10.38 (Linux; U; Android 14)"
+        const val ANDROID_VR_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        const val IOS_USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+
+        @Volatile
+        var lastActiveUserAgent: String = ANDROID_VR_USER_AGENT
+
+        val fallbackUserAgents = listOf(
+            ANDROID_VR_USER_AGENT,
+            ANDROID_USER_AGENT,
+            IOS_USER_AGENT,
+        )
+    }
+
+    private data class ClientSpec(
+        val clientName: String,
+        val clientVersion: String,
+        val userAgent: String,
+        val androidSdkVersion: Int? = null,
+        val deviceModel: String? = null,
+    )
+
+    private val playerClients = listOf(
+        ClientSpec(
+            clientName = "ANDROID_VR",
+            clientVersion = "1.60.19",
+            userAgent = ANDROID_VR_USER_AGENT,
+            androidSdkVersion = 32,
+        ),
+        ClientSpec(
+            clientName = "ANDROID",
+            clientVersion = "20.10.38",
+            userAgent = ANDROID_USER_AGENT,
+            androidSdkVersion = 34,
+        ),
+        ClientSpec(
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            userAgent = IOS_USER_AGENT,
+            deviceModel = "iPhone16,2",
+        ),
+    )
+
+    private fun buildContextJson(spec: ClientSpec): JSONObject {
+        val client = JSONObject()
+            .put("clientName", spec.clientName)
+            .put("clientVersion", spec.clientVersion)
+            .put("hl", "en")
+            .put("gl", "US")
+        spec.androidSdkVersion?.let { client.put("androidSdkVersion", it) }
+        spec.deviceModel?.let { client.put("deviceModel", it) }
+        return JSONObject().put("client", client)
+    }
+
     private fun buildContextJson(useAndroidClient: Boolean): JSONObject {
         val client = JSONObject()
         if (useAndroidClient) {
@@ -42,27 +97,50 @@ class InnerTube(
 
     suspend fun player(videoId: String): Result<VideoInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = JSONObject()
-                .put("context", buildContextJson(useAndroidClient = true))
-                .put("videoId", videoId)
-                .put("contentCheckOk", true)
-                .put("racyCheckOk", true)
+            var lastRoot: JSONObject? = null
+            var bestFormats: List<VideoFormat> = emptyList()
+            var lastError: String? = null
 
-            val request = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                .header("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14)")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
+            for (spec in playerClients) {
+                val payload = JSONObject()
+                    .put("context", buildContextJson(spec))
+                    .put("videoId", videoId)
+                    .put("contentCheckOk", true)
+                    .put("racyCheckOk", true)
 
-            val bodyString = httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("InnerTube player HTTP ${response.code}")
+                val request = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .header("User-Agent", spec.userAgent)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                val respResult = runCatching {
+                    httpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            error("InnerTube player HTTP ${response.code}")
+                        }
+                        JSONObject(response.body?.string().orEmpty())
+                    }
                 }
-                response.body?.string().orEmpty()
+                val root = respResult.getOrElse {
+                    lastError = it.localizedMessage
+                    continue
+                }
+                lastRoot = root
+                val streamingData = root.optJSONObject("streamingData")
+                val candidate = mutableListOf<VideoFormat>()
+                streamingData?.optJSONArray("formats")?.let { parseFormats(it, candidate, spec.userAgent) }
+                streamingData?.optJSONArray("adaptiveFormats")?.let { parseFormats(it, candidate, spec.userAgent) }
+                if (candidate.isNotEmpty()) {
+                    bestFormats = candidate
+                    lastActiveUserAgent = spec.userAgent
+                    // Prefer clients that yield muxed (video+audio) streams right away
+                    if (candidate.any { it.hasVideo && it.hasAudio }) break
+                }
             }
 
-            val root = JSONObject(bodyString)
+            val root = lastRoot ?: error(lastError ?: "Could not reach YouTube player API")
             val playability = root.optJSONObject("playabilityStatus")
             val status = playability?.optString("status").orEmpty().ifEmpty { "UNKNOWN" }
             val reason = playability?.optString("reason")?.takeIf { it.isNotBlank() }
@@ -77,15 +155,6 @@ class InnerTube(
             val thumbUrl = pickBestThumbnail(details?.optJSONObject("thumbnail"))
                 .ifEmpty { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
 
-            val streamingData = root.optJSONObject("streamingData")
-            val formats = mutableListOf<VideoFormat>()
-            streamingData?.optJSONArray("formats")?.let { arr ->
-                parseFormats(arr, formats)
-            }
-            streamingData?.optJSONArray("adaptiveFormats")?.let { arr ->
-                parseFormats(arr, formats)
-            }
-
             val sponsors = fetchSponsorSegments(videoId)
 
             VideoInfo(
@@ -97,7 +166,7 @@ class InnerTube(
                 durationSeconds = durationSec,
                 thumbnailUrl = thumbUrl,
                 description = description.take(600),
-                formats = formats.sortedWith(
+                formats = bestFormats.sortedWith(
                     compareByDescending<VideoFormat> { it.hasVideo && it.hasAudio }
                         .thenByDescending { it.hasVideo }
                         .thenByDescending { parseResolutionHeight(it.qualityLabel) }
@@ -165,7 +234,11 @@ class InnerTube(
         }.getOrDefault(emptyList())
     }
 
-    private fun parseFormats(arr: JSONArray, out: MutableList<VideoFormat>) {
+    private fun parseFormats(
+        arr: JSONArray,
+        out: MutableList<VideoFormat>,
+        clientUserAgent: String,
+    ) {
         for (i in 0 until arr.length()) {
             val f = arr.optJSONObject(i) ?: continue
             val url = f.optString("url")
@@ -186,6 +259,7 @@ class InnerTube(
                     hasVideo = hasVideo,
                     hasAudio = hasAudio,
                     contentLengthBytes = f.optString("contentLength").toLongOrNull(),
+                    clientUserAgent = clientUserAgent,
                 ),
             )
         }

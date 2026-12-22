@@ -12,6 +12,7 @@ import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.model.CuratedSampleStream
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DownloadItem
+import com.example.streamforge.model.DownloadStatus
 import com.example.streamforge.model.HistoryEntry
 import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.PluginInfo
@@ -181,6 +182,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _isPlayerLocked = MutableStateFlow(false)
     val isPlayerLocked: StateFlow<Boolean> = _isPlayerLocked.asStateFlow()
+
+    private val _isMediaPlaying = MutableStateFlow(false)
+    val isMediaPlaying: StateFlow<Boolean> = _isMediaPlaying.asStateFlow()
 
     private var sleepTimerJob: Job? = null
     private val autoQueuedVideoIds = mutableSetOf<String>()
@@ -543,8 +547,29 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun togglePlugin(id: String, enabled: Boolean) = pluginLoader.togglePlugin(id, enabled)
     fun removePlugin(id: String) = pluginLoader.removePlugin(id)
 
-    fun enqueueDownload(url: String, title: String? = null, safTreeUri: Uri? = null) {
-        val item = downloadManager.enqueue(url, title, safTreeUri)
+    fun enqueueDownload(
+        url: String,
+        title: String? = null,
+        safTreeUri: Uri? = null,
+        isShort: Boolean = false,
+        sourceUrl: String = "",
+        qualityLabel: String = "",
+        userAgent: String? = null,
+    ) {
+        val prefs = preferences.value
+        val effectiveSaf = safTreeUri ?: if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val item = downloadManager.enqueue(
+            rawUrl = url,
+            title = title,
+            safTreeUri = effectiveSaf,
+            isShort = isShort,
+            isAutoSaved = false,
+            qualityLabel = qualityLabel,
+            sourceUrl = sourceUrl.ifBlank { url },
+            userAgent = userAgent,
+        )
         _statusBanner.value = if (item != null) {
             "Download queued: ${item.title}"
         } else {
@@ -620,7 +645,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun autoDownloadIfEligible(rawUrl: String) {
-        if (!preferences.value.autoOfflineDownloadEnabled) return
+        val prefs = preferences.value
+        if (!prefs.autoOfflineDownloadEnabled) return
         val detected = SourceDetector.detect(rawUrl)
         val vid = detected.videoId ?: return
         if (!autoQueuedVideoIds.add(vid)) return
@@ -629,23 +655,57 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             innerTube.player(vid)
                 .onSuccess { info ->
-                    val cap = preferences.value.preferredMaxQuality.maxHeight
-                    val best = info.formats
-                        .filter { it.hasVideo && it.hasAudio }
-                        .sortedWith(
-                            compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
-                                .thenByDescending { parseFormatHeight(it.qualityLabel) }
-                                .thenByDescending { it.bitrate },
-                        )
-                        .firstOrNull()
-                        ?: info.formats.firstOrNull()
+                    val dlQuality = prefs.autoDownloadQuality
+                    val best = if (dlQuality.audioOnly) {
+                        info.formats.filter { it.hasAudio && !it.hasVideo }
+                            .sortedByDescending { it.bitrate }
+                            .firstOrNull()
+                            ?: info.formats.firstOrNull { it.hasAudio }
+                    } else {
+                        val cap = dlQuality.maxHeight
+                        info.formats
+                            .filter { it.hasVideo && it.hasAudio }
+                            .sortedWith(
+                                compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                    .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                    .thenByDescending { it.bitrate },
+                            )
+                            .firstOrNull()
+                            ?: info.formats.filter { it.hasVideo }
+                                .sortedWith(
+                                    compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                        .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                        .thenByDescending { it.bitrate },
+                                )
+                                .firstOrNull()
+                            ?: info.formats.firstOrNull()
+                    }
                     if (best != null) {
+                        if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART && prefs.smartStorageLimitMb > 0) {
+                            downloadManager.enforceSmartStorageCap(prefs.smartStorageLimitMb.toLong() * 1024L * 1024L)
+                        }
                         val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
                         val prefix = if (isShort) "Short" else "Video"
                         val safeStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
-                        val ext = if (best.mimeType.contains("webm", true)) "webm" else "mp4"
-                        downloadManager.enqueue(best.url, "${prefix}_${safeStem}_${vid}.$ext")
-                        _statusBanner.value = "Auto-saving offline: ${info.title}"
+                        val ext = when {
+                            dlQuality.audioOnly || (best.hasAudio && !best.hasVideo) -> "m4a"
+                            best.mimeType.contains("webm", true) -> "webm"
+                            else -> "mp4"
+                        }
+                        val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+                            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+                        } else null
+                        downloadManager.enqueue(
+                            rawUrl = best.url,
+                            title = "${prefix}_${safeStem}_${vid}.$ext",
+                            safTreeUri = safUri,
+                            isShort = isShort,
+                            isAutoSaved = true,
+                            qualityLabel = if (dlQuality.audioOnly) "Audio" else best.qualityLabel,
+                            sourceUrl = rawUrl,
+                            userAgent = best.clientUserAgent,
+                        )
+                        _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (dlQuality.audioOnly) "Audio" else best.qualityLabel}): ${info.title}"
                     }
                 }
         }
@@ -720,7 +780,49 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun pauseDownload(id: String) = downloadManager.pause(id)
-    fun resumeDownload(id: String) = downloadManager.resume(id)
+
+    fun resumeDownload(id: String) {
+        val item = downloads.value.firstOrNull { it.id == id } ?: return
+        val needsFreshYtUrl = item.status == DownloadStatus.FAILED &&
+            (item.url.contains("googlevideo.com", ignoreCase = true) ||
+                item.sourceUrl.contains("youtube.com", ignoreCase = true) ||
+                item.sourceUrl.contains("youtu.be", ignoreCase = true))
+        val videoId = if (needsFreshYtUrl) {
+            SourceDetector.detect(item.sourceUrl).videoId
+                ?: Regex("_([A-Za-z0-9_-]{11})\\.[A-Za-z0-9]+$").find(item.title)?.groupValues?.getOrNull(1)
+        } else null
+
+        if (videoId != null) {
+            _statusBanner.value = "Refreshing video link & retrying…"
+            viewModelScope.launch {
+                innerTube.player(videoId)
+                    .onSuccess { info ->
+                        val dlQuality = preferences.value.autoDownloadQuality
+                        val cap = dlQuality.maxHeight
+                        val best = info.formats
+                            .filter { it.hasVideo && it.hasAudio }
+                            .sortedWith(
+                                compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                    .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                    .thenByDescending { it.bitrate },
+                            )
+                            .firstOrNull()
+                            ?: info.formats.firstOrNull()
+                        if (best != null) {
+                            downloadManager.updateUrlAndResume(id, best.url, best.clientUserAgent, best.qualityLabel)
+                        } else {
+                            downloadManager.resume(id)
+                        }
+                    }
+                    .onFailure {
+                        downloadManager.resume(id)
+                    }
+            }
+        } else {
+            downloadManager.resume(id)
+        }
+    }
+
     fun removeDownload(id: String) = downloadManager.cancelAndRemove(id)
 
     fun addCustomBlockRule(rule: String) {
@@ -903,6 +1005,55 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setAutoDownloadQuality(quality: com.example.streamforge.model.DownloadQuality) {
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadQuality(quality)
+            _statusBanner.value = "Auto-download quality: ${quality.label}"
+        }
+    }
+
+    fun setAutoDownloadStorageMode(mode: com.example.streamforge.model.StorageMode) {
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadStorageMode(mode)
+            _statusBanner.value = if (mode == com.example.streamforge.model.StorageMode.SMART) {
+                "Smart Storage active (${preferences.value.smartStorageLimitMb} MB cap)"
+            } else {
+                "Custom Folder: ${preferences.value.customDownloadFolderLabel}"
+            }
+        }
+    }
+
+    fun setSmartStorageLimitMb(limitMb: Int) {
+        viewModelScope.launch {
+            prefsStore.setSmartStorageLimitMb(limitMb)
+            if (limitMb > 0) {
+                downloadManager.enforceSmartStorageCap(limitMb.toLong() * 1024L * 1024L)
+                _statusBanner.value = "Smart Storage limit: ${if (limitMb >= 1024) "${limitMb / 1024} GB" else "$limitMb MB"}"
+            } else {
+                _statusBanner.value = "Smart Storage limit: Unlimited"
+            }
+        }
+    }
+
+    fun setCustomDownloadFolder(context: Context, uri: Uri) {
+        runCatching {
+            val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        }
+        val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Custom Folder" } ?: "Custom Folder"
+        viewModelScope.launch {
+            prefsStore.setCustomDownloadFolder(uri.toString(), label)
+            prefsStore.setAutoDownloadStorageMode(com.example.streamforge.model.StorageMode.CUSTOM)
+            _statusBanner.value = "Custom download folder set: $label"
+        }
+    }
+
+    fun getOfflineUsedBytes(): Long = downloadManager.getTotalUsedBytes()
+
+    fun setMediaPlaying(playing: Boolean) {
+        _isMediaPlaying.value = playing
+    }
+
     fun setPreferredMaxQuality(quality: VideoQualityCap) {
         viewModelScope.launch {
             prefsStore.setPreferredMaxQuality(quality)
@@ -913,7 +1064,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun togglePlayerLock() {
         val next = !_isPlayerLocked.value
         _isPlayerLocked.value = next
-        _statusBanner.value = if (next) "Screen locked — tap Unlock to resume controls" else "Screen unlocked"
+        _statusBanner.value = if (next) "Screen locked — press Back or tap to unlock" else "Screen unlocked"
     }
 
     fun setPlayerLocked(locked: Boolean) {
