@@ -72,7 +72,7 @@ fun CustomDownloadDialog(
             .replace(Regex("[^A-Za-z0-9._ -]"), "_")
             .trim()
             .take(64)
-            .ifEmpty { "streamforge_video" }
+            .ifEmpty { "alonetube_video" }
         mutableStateOf(if (base.contains('.')) base else "$base.mp4")
     }
     var customUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
@@ -153,7 +153,7 @@ fun CustomDownloadDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        availableFormats.take(8).forEach { fmt ->
+                        availableFormats.take(16).forEach { fmt ->
                             val isSelected = selectedFormat?.itag == fmt.itag
                             val typeTag = when {
                                 fmt.hasVideo && fmt.hasAudio -> "A+V"
@@ -321,7 +321,7 @@ fun CustomDownloadDialog(
                         modifier = Modifier.fillMaxWidth().testTag("dl_site_url_input"),
                     )
                     Text(
-                        text = "Tip: include {url} to send the playing video link automatically. Files clicked on the site download through StreamForge.",
+                        text = "Tip: include {url} to send the playing video link automatically. Files clicked on the site download through AloneTube.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

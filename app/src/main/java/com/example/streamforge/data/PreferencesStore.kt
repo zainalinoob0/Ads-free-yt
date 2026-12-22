@@ -14,6 +14,7 @@ import com.example.streamforge.model.RssChannel
 import com.example.streamforge.model.SourceType
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
+import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.net.RssFeedClient
 import com.example.streamforge.net.SourceDetector
 import kotlinx.coroutines.flow.Flow
@@ -44,6 +45,8 @@ class PreferencesStore(private val context: Context) {
         val HIDE_COMMENTS = booleanPreferencesKey("hide_comments")
         val DISABLE_AUTOPLAY = booleanPreferencesKey("disable_autoplay")
         val DESKTOP_SITE = booleanPreferencesKey("desktop_site")
+        val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
+        val PREFERRED_MAX_QUALITY = stringPreferencesKey("preferred_max_quality")
         val TEXT_ZOOM = intPreferencesKey("text_zoom")
         val TOOLBAR_POSITION = stringPreferencesKey("toolbar_position")
         val TOOLBAR_BUTTONS_JSON = stringPreferencesKey("toolbar_buttons_json")
@@ -73,6 +76,10 @@ class PreferencesStore(private val context: Context) {
             hideCommentsEnabled = prefs[Keys.HIDE_COMMENTS] ?: false,
             disableAutoplay = prefs[Keys.DISABLE_AUTOPLAY] ?: true,
             desktopSite = prefs[Keys.DESKTOP_SITE] ?: false,
+            offlineModeEnabled = prefs[Keys.OFFLINE_MODE] ?: false,
+            preferredMaxQuality = runCatching {
+                VideoQualityCap.valueOf(prefs[Keys.PREFERRED_MAX_QUALITY] ?: VideoQualityCap.UHD8K.name)
+            }.getOrDefault(VideoQualityCap.UHD8K),
             textZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(75, 150),
             toolbarPosition = runCatching {
                 ToolbarPosition.valueOf(prefs[Keys.TOOLBAR_POSITION] ?: ToolbarPosition.BOTTOM.name)
@@ -184,6 +191,14 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.DESKTOP_SITE] = enabled }
     }
 
+    suspend fun setOfflineMode(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.OFFLINE_MODE] = enabled }
+    }
+
+    suspend fun setPreferredMaxQuality(quality: VideoQualityCap) {
+        context.streamForgeDataStore.edit { it[Keys.PREFERRED_MAX_QUALITY] = quality.name }
+    }
+
     suspend fun setTextZoom(percent: Int) {
         context.streamForgeDataStore.edit { it[Keys.TEXT_ZOOM] = percent.coerceIn(75, 150) }
     }
@@ -264,8 +279,8 @@ class PreferencesStore(private val context: Context) {
         val channels = rssChannels.first()
         val sites = customDownloadSites.first()
         val root = JSONObject()
-            .put("version", 1)
-            .put("app", "StreamForge")
+            .put("version", 2)
+            .put("app", "AloneTube")
             .put("darkTheme", p.darkTheme)
             .put("sponsorSkipEnabled", p.sponsorSkipEnabled)
             .put("adBlockEnabled", p.adBlockEnabled)
@@ -281,6 +296,8 @@ class PreferencesStore(private val context: Context) {
             .put("disableAutoplay", p.disableAutoplay)
             .put("backgroundPlayEnabled", p.backgroundPlayEnabled)
             .put("pipEnabled", p.pipEnabled)
+            .put("offlineModeEnabled", p.offlineModeEnabled)
+            .put("preferredMaxQuality", p.preferredMaxQuality.name)
             .put("desktopSite", p.desktopSite)
             .put("textZoomPercent", p.textZoomPercent)
             .put("toolbarPosition", p.toolbarPosition.name)
@@ -313,6 +330,11 @@ class PreferencesStore(private val context: Context) {
             if (o.has("disableAutoplay")) prefs[Keys.DISABLE_AUTOPLAY] = o.optBoolean("disableAutoplay", true)
             if (o.has("backgroundPlayEnabled")) prefs[Keys.BACKGROUND_PLAY] = o.optBoolean("backgroundPlayEnabled", true)
             if (o.has("pipEnabled")) prefs[Keys.PIP_ENABLED] = o.optBoolean("pipEnabled", true)
+            if (o.has("offlineModeEnabled")) prefs[Keys.OFFLINE_MODE] = o.optBoolean("offlineModeEnabled", false)
+            if (o.has("preferredMaxQuality")) {
+                runCatching { VideoQualityCap.valueOf(o.getString("preferredMaxQuality")) }
+                    .getOrNull()?.let { prefs[Keys.PREFERRED_MAX_QUALITY] = it.name }
+            }
             if (o.has("desktopSite")) prefs[Keys.DESKTOP_SITE] = o.optBoolean("desktopSite", false)
             if (o.has("textZoomPercent")) prefs[Keys.TEXT_ZOOM] = o.optInt("textZoomPercent", 100).coerceIn(75, 150)
             if (o.has("toolbarPosition")) {

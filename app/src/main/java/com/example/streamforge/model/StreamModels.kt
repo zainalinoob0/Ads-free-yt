@@ -278,6 +278,15 @@ val DEFAULT_TOOLBAR_BUTTONS: List<ToolbarAction> = listOf(
     ToolbarAction.SETTINGS,
 )
 
+enum class VideoQualityCap(val label: String, val ytQualityKey: String, val maxHeight: Int) {
+    AUTO("Auto", "auto", 0),
+    HD720("720p", "hd720", 720),
+    HD1080("1080p", "hd1080", 1080),
+    HD1440("1440p", "hd1440", 1440),
+    UHD4K("4K", "hd2160", 2160),
+    UHD8K("8K Max", "highres", 4320),
+}
+
 data class AppPreferences(
     val darkTheme: Boolean = true,
     // Content & Ad Shield
@@ -299,6 +308,8 @@ data class AppPreferences(
     val disableAutoplay: Boolean = true,
     val backgroundPlayEnabled: Boolean = true,
     val pipEnabled: Boolean = true,
+    val offlineModeEnabled: Boolean = false,
+    val preferredMaxQuality: VideoQualityCap = VideoQualityCap.UHD8K,
     val desktopSite: Boolean = false,
     val textZoomPercent: Int = 100,
     // Toolbar & Styling

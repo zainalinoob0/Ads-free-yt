@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CommentsDisabled
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -106,6 +108,7 @@ import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
+import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.ui.HubSubTab
 
 private enum class SettingsPage(val title: String) {
@@ -172,6 +175,8 @@ fun SettingsHubScreen(
     onToggleDisableAutoplay: (Boolean) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
+    onToggleOfflineMode: (Boolean) -> Unit,
+    onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
     onSetToolbarPosition: (ToolbarPosition) -> Unit,
@@ -255,6 +260,8 @@ fun SettingsHubScreen(
                 onToggleDisableAutoplay = onToggleDisableAutoplay,
                 onToggleBackgroundPlay = onToggleBackgroundPlay,
                 onTogglePip = onTogglePip,
+                onToggleOfflineMode = onToggleOfflineMode,
+                onSetPreferredMaxQuality = onSetPreferredMaxQuality,
                 onToggleDesktopSite = onToggleDesktopSite,
                 onSetTextZoom = onSetTextZoom,
             )
@@ -341,7 +348,7 @@ private fun SettingsRootPage(
         }
 
         item {
-            SettingsGroup(label = "STREAMFORGE") {
+            SettingsGroup(label = "ALONETUBE") {
                 SettingsNavRow(
                     icon = Icons.Filled.Palette,
                     title = "Appearance",
@@ -453,6 +460,8 @@ private fun PreferencesSubPage(
     onToggleDisableAutoplay: (Boolean) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
+    onToggleOfflineMode: (Boolean) -> Unit,
+    onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
 ) {
@@ -499,7 +508,41 @@ private fun PreferencesSubPage(
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.PictureInPictureAlt, "Picture-in-picture", "Keep video playing in a floating window.", prefs.pipEnabled, onTogglePip)
                 SettingsDivider()
+                SettingsSwitchRow(Icons.Filled.CloudOff, "Offline mode", "Prefer cached pages & downloaded files.", prefs.offlineModeEnabled, onToggleOfflineMode)
+                SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)
+            }
+        }
+
+        item {
+            SettingsGroup(label = "MAX VIDEO QUALITY (ON AVAILABLE VIDEOS)") {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconBadge(Icons.Filled.HighQuality)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Preferred max quality: ${prefs.preferredMaxQuality.label}", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Requests up to 8K/4K/1080p automatically when a video offers that resolution.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        VideoQualityCap.entries.forEach { cap ->
+                            AssistChip(
+                                onClick = { onSetPreferredMaxQuality(cap) },
+                                label = { Text(cap.label) },
+                                leadingIcon = if (prefs.preferredMaxQuality == cap) {
+                                    { Icon(Icons.Filled.HighQuality, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -771,7 +814,7 @@ private fun DownloadSitesSubPage(
                         modifier = Modifier.fillMaxWidth().testTag("settings_dl_site_url"),
                     )
                     Text(
-                        text = "Use {url} where the playing video link should be inserted. File downloads started on any added website are handled by StreamForge.",
+                        text = "Use {url} where the playing video link should be inserted. File downloads started on any added website are handled by AloneTube.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -858,7 +901,7 @@ private fun ImportExportSubPage(
                     icon = Icons.Filled.FileUpload,
                     title = "Export backup (.json)",
                     subtitle = "$rssChannelCount RSS channels, $keywordCount blocklist terms & preferences",
-                    onClick = { exportLauncher.launch("streamforge-backup.json") },
+                    onClick = { exportLauncher.launch("alonetube-backup.json") },
                     testTag = "backup_export_btn",
                 )
                 SettingsDivider()
@@ -884,10 +927,10 @@ private fun AboutSubPage(onClearHistory: () -> Unit) {
         item {
             SettingsGroup(label = "APP INFO") {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("StreamForge v1.0", style = MaterialTheme.typography.titleMedium)
+                    Text("AloneTube v1.0", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Compact ad-free YouTube & YouTube Music experience combined with RSS subscriptions, Media3 ExoPlayer, sequential WebSeed torrent streaming, resumable downloads, safe .sfplugin support, and Keystore-encrypted multi-account management.",
+                        "Fast ad-free YouTube & YouTube Music player with background play, Picture-in-Picture, play-time touch lock, max quality up to 8K, offline downloads, RSS subscriptions, Media3 ExoPlayer, sequential WebSeed torrent streaming, safe .sfplugin support, and Keystore-encrypted multi-account management.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

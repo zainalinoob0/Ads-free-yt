@@ -78,6 +78,7 @@ fun YouTubeScreen(
     onSelectVideo: (VideoInfo) -> Unit,
     onPlayFormat: (VideoInfo, VideoFormat) -> Unit,
     onDownloadFormat: (VideoInfo, VideoFormat) -> Unit,
+    onEnterPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // Keep the Ad-Free WebView mounted cleanly at full bleed so switching to InnerTube API never loses your YouTube session!
@@ -96,6 +97,7 @@ fun YouTubeScreen(
             onUrlChanged = onWebUrlChange,
             onOpenCustomDownload = onOpenCustomDownload,
             onSaveCookies = onSaveCookies,
+            onEnterPip = onEnterPip,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -317,7 +319,7 @@ fun YouTubeScreen(
                                     EmptyStateCard(
                                         icon = Icons.Filled.OndemandVideo,
                                         title = "Search or paste a YouTube link",
-                                        message = "StreamForge queries InnerTube directly through your AdBlock filter and fetches SponsorBlock skip timestamps automatically.",
+                                        message = "AloneTube queries InnerTube directly through your AdBlock filter and fetches SponsorBlock skip timestamps automatically.",
                                         accent = MaterialTheme.colorScheme.error,
                                         action = {
                                             OutlinedButton(

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "StreamForge"
+rootProject.name = "AloneTube"
 
 include(":app")

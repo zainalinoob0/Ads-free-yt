@@ -23,6 +23,7 @@ import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.TorrentItem
 import com.example.streamforge.model.UiResult
 import com.example.streamforge.model.VideoInfo
+import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.net.SourceDetector
 import com.example.streamforge.player.PlayerActivity
 import com.example.streamforge.ui.screens.WebCommandEvent
@@ -176,6 +177,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _sleepTimerMinutesLeft = MutableStateFlow<Int?>(null)
     val sleepTimerMinutesLeft: StateFlow<Int?> = _sleepTimerMinutesLeft.asStateFlow()
+
+    private val _isPlayerLocked = MutableStateFlow(false)
+    val isPlayerLocked: StateFlow<Boolean> = _isPlayerLocked.asStateFlow()
 
     private var sleepTimerJob: Job? = null
 
@@ -546,7 +550,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun openCustomDownloadForUrl(rawUrl: String, fallbackTitle: String = "StreamForge Video") {
+    fun openCustomDownloadForUrl(rawUrl: String, fallbackTitle: String = "AloneTube Video") {
         val detected = SourceDetector.detect(rawUrl)
         val vid = detected.videoId
         if (vid != null) {
@@ -558,16 +562,25 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             viewModelScope.launch {
                 innerTube.player(vid)
                     .onSuccess { info ->
-                        val hasDirect = info.formats.isNotEmpty()
+                        val cap = preferences.value.preferredMaxQuality.maxHeight
+                        val ranked = info.formats.sortedWith(
+                            compareByDescending<com.example.streamforge.model.VideoFormat> { it.hasVideo && it.hasAudio }
+                                .thenByDescending { it.hasVideo }
+                                .thenByDescending { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                .thenByDescending { it.bitrate },
+                        )
+                        val infoSorted = info.copy(formats = ranked)
+                        val hasDirect = infoSorted.formats.isNotEmpty()
                         _customDownloadState.value = CustomDownloadSheetState(
-                            initialTitle = info.title,
-                            initialUrl = info.formats.firstOrNull { it.hasVideo && it.hasAudio }?.url
-                                ?: info.formats.firstOrNull()?.url
+                            initialTitle = infoSorted.title,
+                            initialUrl = infoSorted.formats.firstOrNull { it.hasVideo && it.hasAudio }?.url
+                                ?: infoSorted.formats.firstOrNull()?.url
                                 ?: rawUrl,
                             isLoadingFormats = false,
-                            videoInfo = info,
+                            videoInfo = infoSorted,
                             formatError = if (hasDirect) null else (
-                                info.playabilityReason
+                                infoSorted.playabilityReason
                                     ?: "No direct MP4/WebM URL returned for this YouTube video. Paste a custom mirror or magnet link below."
                                 ),
                         )
@@ -757,6 +770,30 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             prefsStore.setDesktopSite(enabled)
             _statusBanner.value = if (enabled) "Desktop site enabled" else "Mobile site enabled"
         }
+    }
+
+    fun setOfflineModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setOfflineMode(enabled)
+            _statusBanner.value = if (enabled) "Offline mode ON — using cache & offline downloads" else "Online mode restored"
+        }
+    }
+
+    fun setPreferredMaxQuality(quality: VideoQualityCap) {
+        viewModelScope.launch {
+            prefsStore.setPreferredMaxQuality(quality)
+            _statusBanner.value = "Preferred max quality: ${quality.label} (on available videos)"
+        }
+    }
+
+    fun togglePlayerLock() {
+        val next = !_isPlayerLocked.value
+        _isPlayerLocked.value = next
+        _statusBanner.value = if (next) "Screen locked — tap Unlock to resume controls" else "Screen unlocked"
+    }
+
+    fun setPlayerLocked(locked: Boolean) {
+        _isPlayerLocked.value = locked
     }
 
     fun setTextZoom(percent: Int) {
@@ -950,6 +987,16 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     artworkUrl = artworkUrl,
                 ),
             )
+        }
+    }
+
+    private fun parseFormatHeight(label: String): Int {
+        val match = Regex("(\\d{3,4})p").find(label.lowercase())
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: when {
+            label.contains("8k", ignoreCase = true) -> 4320
+            label.contains("4k", ignoreCase = true) -> 2160
+            label.contains("2k", ignoreCase = true) -> 1440
+            else -> 0
         }
     }
 

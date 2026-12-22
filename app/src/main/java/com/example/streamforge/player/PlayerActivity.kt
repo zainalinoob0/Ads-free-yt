@@ -21,6 +21,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,7 +107,7 @@ class PlayerActivity : ComponentActivity() {
     private var sponsorSegments by mutableStateOf<List<SponsorSegment>>(emptyList())
     private var sponsorSkipEnabled by mutableStateOf(true)
     private var pipEnabled by mutableStateOf(true)
-    private var currentTitle by mutableStateOf("StreamForge Player")
+    private var currentTitle by mutableStateOf("AloneTube Player")
     private var currentSubtitle by mutableStateOf("")
     private var currentUrl by mutableStateOf("")
     private var currentSourceLabel by mutableStateOf("Stream")
@@ -202,7 +204,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun extractIntentData(intent: Intent) {
         currentUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
-        currentTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "StreamForge Player"
+        currentTitle = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "AloneTube Player"
         currentSubtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty()
         currentSourceLabel = intent.getStringExtra(EXTRA_SOURCE_LABEL)?.takeIf { it.isNotBlank() } ?: "Stream"
         playerError = null
@@ -381,6 +383,16 @@ private fun PlayerScreen(
             DisposableEffect(player) {
                 onDispose { /* Lifecycle managed by MediaSessionService */ }
             }
+        }
+
+        if (controlsLocked && !isInPip) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* Swallow accidental touches while locked */ }
+                    },
+            )
         }
 
         if (isBuffering && errorMessage == null) {

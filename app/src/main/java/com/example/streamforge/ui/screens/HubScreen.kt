@@ -22,10 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Security
@@ -64,6 +66,7 @@ import com.example.streamforge.model.PluginInfo
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.TorrentItem
+import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.ui.HubSubTab
 import com.example.streamforge.ui.MainTab
 import com.example.streamforge.ui.components.EmptyStateCard
@@ -128,6 +131,8 @@ fun HubScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleSponsorSkip: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
+    onToggleOfflineMode: (Boolean) -> Unit,
+    onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
     onToggleHideShortsNavbar: (Boolean) -> Unit,
@@ -184,6 +189,8 @@ fun HubScreen(
             onToggleDisableAutoplay = onToggleDisableAutoplay,
             onToggleBackgroundPlay = onToggleBackgroundPlay,
             onTogglePip = onTogglePip,
+            onToggleOfflineMode = onToggleOfflineMode,
+            onSetPreferredMaxQuality = onSetPreferredMaxQuality,
             onToggleDesktopSite = onToggleDesktopSite,
             onSetTextZoom = onSetTextZoom,
             onSetToolbarPosition = onSetToolbarPosition,
@@ -263,6 +270,8 @@ fun HubScreen(
             )
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
+                offlineModeEnabled = preferences.offlineModeEnabled,
+                onToggleOfflineMode = onToggleOfflineMode,
                 onEnqueue = onEnqueueDownload,
                 onPause = onPauseDownload,
                 onResume = onResumeDownload,
@@ -473,6 +482,8 @@ private fun PluginsSection(
 @Composable
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
+    offlineModeEnabled: Boolean,
+    onToggleOfflineMode: (Boolean) -> Unit,
     onEnqueue: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -480,12 +491,53 @@ private fun DownloadsSection(
     onPlay: (DownloadItem) -> Unit,
 ) {
     var linkInput by remember { mutableStateOf("") }
+    val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Surface(
+                color = if (offlineModeEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (offlineModeEnabled) Icons.Filled.CloudOff else Icons.Filled.OfflinePin,
+                        contentDescription = null,
+                        tint = if (offlineModeEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (offlineModeEnabled) "Offline Mode Active" else "Offline Library",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "$offlineReadyCount video(s) saved for zero-data offline playback",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = offlineModeEnabled,
+                        onCheckedChange = onToggleOfflineMode,
+                        modifier = Modifier.testTag("downloads_offline_mode_switch"),
+                    )
+                }
+            }
+        }
+
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -618,6 +670,18 @@ private fun DownloadsSection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = badgeColor,
                             )
+                        }
+                        if (item.status == DownloadStatus.COMPLETED) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { onPlay(item) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("download_play_offline_${item.id}"),
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play Offline")
+                            }
                         }
                         if (!item.errorMessage.isNullOrBlank()) {
                             Spacer(Modifier.height(4.dp))

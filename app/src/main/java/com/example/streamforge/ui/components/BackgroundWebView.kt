@@ -20,4 +20,12 @@ class BackgroundWebView(context: Context) : WebView(context) {
             super.onWindowVisibilityChanged(visibility)
         }
     }
+
+    override fun dispatchWindowVisibilityChanged(visibility: Int) {
+        if (backgroundPlayEnabled && (visibility == View.GONE || visibility == View.INVISIBLE)) {
+            super.dispatchWindowVisibilityChanged(View.VISIBLE)
+        } else {
+            super.dispatchWindowVisibilityChanged(visibility)
+        }
+    }
 }

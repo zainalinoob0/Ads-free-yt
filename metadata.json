@@ -1,6 +1,6 @@
 {
-  "name": "StreamForge",
-  "description": "Unified media hub for torrent and InnerTube streaming, ad blocking, plugins, and downloads.",
+  "name": "AloneTube",
+  "description": "Fast ad-free video and music player with background play, offline downloads, PiP, touch lock, max quality up to 8K, torrents, ad blocker, and plugins.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

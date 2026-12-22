@@ -17,6 +17,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -25,13 +26,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -241,6 +249,7 @@ private fun buildNouTubeInjectionJs(
     val quotedCss = JSONObject.quote(cssBuilder.toString())
     val adSkipFlag = if (prefs.adBlockEnabled) "true" else "false"
     val disableAutoplayFlag = if (prefs.disableAutoplay) "true" else "false"
+    val qualityKeyQuoted = JSONObject.quote(prefs.preferredMaxQuality.ytQualityKey)
     val keywordsJson = JSONArray().apply {
         prefs.blockedKeywords.forEach { put(it.lowercase()) }
     }.toString()
@@ -259,6 +268,25 @@ private fun buildNouTubeInjectionJs(
       window.__sfBlockAds = $adSkipFlag;
       window.__sfDisableAutoplay = $disableAutoplayFlag;
       window.__sfBlockedKeywords = $keywordsJson;
+      window.__sfMaxQuality = $qualityKeyQuoted;
+
+      function applyPreferredQuality() {
+        try {
+          const q = window.__sfMaxQuality;
+          if (!q || q === 'auto') return;
+          const exp = Date.now() + 2592000000;
+          try {
+            localStorage.setItem('yt-player-quality', JSON.stringify({ data: q, expiration: exp, creation: Date.now() }));
+          } catch (_) {}
+          const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+          if (player && typeof player.setPlaybackQualityRange === 'function') {
+            player.setPlaybackQualityRange(q, q);
+          }
+          if (player && typeof player.setPlaybackQuality === 'function') {
+            player.setPlaybackQuality(q);
+          }
+        } catch (_) {}
+      }
 
       function applyKeywordBlocklist() {
         try {
@@ -268,14 +296,14 @@ private fun buildNouTubeInjectionJs(
           for (const card of cards) {
             const text = (card.innerText || '').toLowerCase();
             if (!text) continue;
-            const hit = list.some(kw => kw && text.includes(kw));
-            if (hit) {
+            if (list.some(kw => kw && text.includes(kw))) {
               card.style.display = 'none';
             }
           }
         } catch (_) {}
       }
 
+      applyPreferredQuality();
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
         setInterval(() => {
@@ -284,8 +312,8 @@ private fun buildNouTubeInjectionJs(
               const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
               if (skipBtn) skipBtn.click();
               const player = document.querySelector('.html5-video-player');
-              const video = document.querySelector('video');
               if (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) {
+                const video = document.querySelector('video');
                 if (video) {
                   video.muted = true;
                   if (isFinite(video.duration) && video.duration > 0) {
@@ -299,9 +327,15 @@ private fun buildNouTubeInjectionJs(
               const autoBtn = document.querySelector('.ytm-autonav-toggle-button-container[aria-pressed="true"], button.ytp-button[data-tooltip-target-id="ytp-autonav-toggle-button"][aria-checked="true"]');
               if (autoBtn) autoBtn.click();
             }
-            applyKeywordBlocklist();
+            if ((window.__sfBlockedKeywords || []).length > 0) {
+              applyKeywordBlocklist();
+            }
+            if (window.__sfLastQualityUrl !== location.href) {
+              window.__sfLastQualityUrl = location.href;
+              applyPreferredQuality();
+            }
           } catch (_) {}
-        }, 650);
+        }, 1400);
       } else {
         applyKeywordBlocklist();
       }
@@ -323,6 +357,7 @@ fun AdFreeYouTubeWebView(
     onUrlChanged: (String) -> Unit,
     onOpenCustomDownload: (String) -> Unit,
     onSaveCookies: () -> Unit,
+    onEnterPip: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -338,6 +373,9 @@ fun AdFreeYouTubeWebView(
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var previousOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
     var lastDesktopSite by remember { mutableStateOf(preferences.desktopSite) }
+    var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
+    var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
+    var fullscreenLocked by remember { mutableStateOf(false) }
 
     fun exitFullscreen() {
         customFullscreenCallback?.onCustomViewHidden()
@@ -358,11 +396,16 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // React live to any preference changes (distraction-free, CSS, blocklist, zoom, desktop UA)
+    // React live to any preference changes (distraction-free, CSS, blocklist, zoom, desktop UA, cache mode, max quality)
     LaunchedEffect(preferences) {
         val wv = webViewRef ?: return@LaunchedEffect
         wv.backgroundPlayEnabled = preferences.backgroundPlayEnabled
         wv.settings.textZoom = preferences.textZoomPercent.coerceIn(75, 150)
+        wv.settings.cacheMode = if (preferences.offlineModeEnabled) {
+            WebSettings.LOAD_CACHE_ELSE_NETWORK
+        } else {
+            WebSettings.LOAD_DEFAULT
+        }
 
         val wantDesktop = isMusicMode || preferences.desktopSite
         if (lastDesktopSite != preferences.desktopSite) {
@@ -392,13 +435,15 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // External navigation trigger (account switch, RSS feed tap, sign-in shortcut)
+    // External navigation trigger (guarded so initial factory loadUrl is never duplicated)
     LaunchedEffect(targetUrl, reloadToken) {
         val wv = webViewRef ?: return@LaunchedEffect
-        if (targetUrl.isNotBlank() && SourceDetector.isSafeWebUrl(targetUrl)) {
-            if (wv.url != targetUrl || reloadToken > 0) {
-                wv.loadUrl(targetUrl)
-            }
+        val isNewReload = reloadToken != lastReloadToken
+        val isNewExternalUrl = targetUrl != lastRequestedUrl
+        if ((isNewReload || isNewExternalUrl) && targetUrl.isNotBlank() && SourceDetector.isSafeWebUrl(targetUrl)) {
+            lastReloadToken = reloadToken
+            lastRequestedUrl = targetUrl
+            wv.loadUrl(targetUrl)
         }
     }
 
@@ -432,6 +477,7 @@ fun AdFreeYouTubeWebView(
             factory = { ctx ->
                 BackgroundWebView(ctx).apply {
                     this.backgroundPlayEnabled = preferences.backgroundPlayEnabled
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -443,6 +489,11 @@ fun AdFreeYouTubeWebView(
                         allowFileAccess = false
                         allowContentAccess = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        cacheMode = if (preferences.offlineModeEnabled) {
+                            WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        } else {
+                            WebSettings.LOAD_DEFAULT
+                        }
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         setSupportMultipleWindows(false)
@@ -567,11 +618,11 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // True full-screen HTML5 video dialog with floating Download & Exit controls
+    // True full-screen HTML5 video dialog with floating Lock, PiP, Download & Exit controls
     val fsView = customFullscreenView
     if (fsView != null) {
         Dialog(
-            onDismissRequest = { exitFullscreen() },
+            onDismissRequest = { if (!fullscreenLocked) exitFullscreen() },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
@@ -593,33 +644,94 @@ fun AdFreeYouTubeWebView(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
-                Row(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    IconButton(
-                        onClick = { onOpenCustomDownload(currentUrl) },
+                if (fullscreenLocked) {
+                    Box(
                         modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                            .testTag("yt_fullscreen_download_button"),
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { /* Swallow accidental taps while locked */ }
+                            },
+                    )
+                    Surface(
+                        onClick = { fullscreenLocked = false },
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .testTag("yt_fullscreen_unlock_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = "Custom download while playing",
-                            tint = MaterialTheme.colorScheme.secondary,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "Unlock fullscreen controls",
+                                tint = Color.White,
+                            )
+                            Text("Unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        }
                     }
-                    IconButton(
-                        onClick = { exitFullscreen() },
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                            .testTag("yt_fullscreen_exit_button"),
+                } else {
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.FullscreenExit,
-                            contentDescription = "Exit full screen",
-                            tint = Color.White,
-                        )
+                        IconButton(
+                            onClick = { fullscreenLocked = true },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                .testTag("yt_fullscreen_lock_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Lock screen touches",
+                                tint = Color.White,
+                            )
+                        }
+                        if (onEnterPip != null) {
+                            IconButton(
+                                onClick = {
+                                    exitFullscreen()
+                                    onEnterPip()
+                                },
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                    .testTag("yt_fullscreen_pip_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PictureInPictureAlt,
+                                    contentDescription = "Picture in picture",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onOpenCustomDownload(currentUrl) },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                .testTag("yt_fullscreen_download_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Custom download while playing",
+                                tint = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { exitFullscreen() },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                .testTag("yt_fullscreen_exit_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FullscreenExit,
+                                contentDescription = "Exit full screen",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }

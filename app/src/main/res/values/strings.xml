@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">StreamForge</string>
+    <string name="app_name">AloneTube</string>
     <!-- Replace with your Web OAuth 2.0 Client ID from Google Cloud Console to enable Google Sign-In -->
     <string name="google_client_id">YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com</string>
     <string name="notification_channel_downloads">Downloads</string>

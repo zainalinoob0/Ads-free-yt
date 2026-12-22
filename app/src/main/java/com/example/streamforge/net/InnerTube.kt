@@ -100,6 +100,7 @@ class InnerTube(
                 formats = formats.sortedWith(
                     compareByDescending<VideoFormat> { it.hasVideo && it.hasAudio }
                         .thenByDescending { it.hasVideo }
+                        .thenByDescending { parseResolutionHeight(it.qualityLabel) }
                         .thenByDescending { it.bitrate },
                 ),
                 sponsorSegments = sponsors,
@@ -140,7 +141,7 @@ class InnerTube(
         runCatching {
             val req = Request.Builder()
                 .url("https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=[\"sponsor\",\"intro\",\"outro\",\"selfpromo\"]")
-                .header("User-Agent", "StreamForge/1.0")
+                .header("User-Agent", "AloneTube/1.0")
                 .get()
                 .build()
 
@@ -271,6 +272,16 @@ class InnerTube(
         count >= 1_000L -> "${count / 1_000L}K views"
         count > 0L -> "$count views"
         else -> ""
+    }
+
+    private fun parseResolutionHeight(qualityLabel: String): Int {
+        val match = Regex("(\\d{3,4})p").find(qualityLabel.lowercase())
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: when {
+            qualityLabel.contains("8k", ignoreCase = true) -> 4320
+            qualityLabel.contains("4k", ignoreCase = true) -> 2160
+            qualityLabel.contains("2k", ignoreCase = true) -> 1440
+            else -> 0
+        }
     }
 
     private fun formatDuration(totalSec: Long): String {
