@@ -1036,15 +1036,83 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setCustomDownloadFolder(context: Context, uri: Uri) {
-        runCatching {
+        val granted = runCatching {
             val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(uri, flags)
+            com.example.streamforge.download.StorageAccessHelper.hasPersistedFolderPermission(context, uri.toString())
+        }.getOrDefault(false)
+        if (!granted) {
+            _statusBanner.value = "Folder access was not granted — choose a writable folder to save offline copies"
+            return
+        }
+        val oldUri = preferences.value.customDownloadFolderUri
+        if (!oldUri.isNullOrBlank() && oldUri != uri.toString()) {
+            com.example.streamforge.download.StorageAccessHelper.revokePersistedFolderPermission(context, oldUri)
         }
         val label = uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Custom Folder" } ?: "Custom Folder"
         viewModelScope.launch {
             prefsStore.setCustomDownloadFolder(uri.toString(), label)
             prefsStore.setAutoDownloadStorageMode(com.example.streamforge.model.StorageMode.CUSTOM)
-            _statusBanner.value = "Custom download folder set: $label"
+            _statusBanner.value = "Folder permission granted: $label"
+        }
+    }
+
+    fun revokeCustomDownloadFolder(context: Context) {
+        val oldUri = preferences.value.customDownloadFolderUri
+        com.example.streamforge.download.StorageAccessHelper.revokePersistedFolderPermission(context, oldUri)
+        viewModelScope.launch {
+            prefsStore.setCustomDownloadFolder("", "App Storage (default)")
+            prefsStore.setAutoDownloadStorageMode(com.example.streamforge.model.StorageMode.SMART)
+            _statusBanner.value = "Custom folder access removed — using Smart App Storage"
+        }
+    }
+
+    fun hasCustomFolderPermission(context: Context): Boolean =
+        com.example.streamforge.download.StorageAccessHelper.hasPersistedFolderPermission(
+            context,
+            preferences.value.customDownloadFolderUri,
+        )
+
+    fun getDeviceFreeStorageBytes(context: Context): Long =
+        com.example.streamforge.download.StorageAccessHelper.getAvailableDeviceBytes(context)
+
+    fun getDeviceTotalStorageBytes(context: Context): Long =
+        com.example.streamforge.download.StorageAccessHelper.getTotalDeviceBytes(context)
+
+    fun exportDownloadToDeviceDownloads(context: Context, item: DownloadItem) {
+        val file = java.io.File(item.localPath)
+        if (!file.exists()) {
+            _statusBanner.value = "Offline file not found on disk"
+            return
+        }
+        _statusBanner.value = "Saving copy to Downloads/AloneTube…"
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.streamforge.download.StorageAccessHelper
+                .exportToPublicDownloads(context, file, item.title)
+                .onSuccess { dest ->
+                    _statusBanner.value = "Saved to $dest"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Could not export file"
+                }
+        }
+    }
+
+    fun clearAutoSavedOfflineFiles() {
+        val count = downloadManager.clearAutoSavedDownloads()
+        _statusBanner.value = if (count > 0) {
+            "Cleared $count auto-saved offline file(s)"
+        } else {
+            "No auto-saved offline files to clear"
+        }
+    }
+
+    fun clearAllOfflineFiles() {
+        val count = downloadManager.clearAllCompletedDownloads()
+        _statusBanner.value = if (count > 0) {
+            "Cleared $count offline download(s)"
+        } else {
+            "No completed offline downloads to clear"
         }
     }
 

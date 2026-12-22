@@ -554,6 +554,10 @@ private fun StreamForgeRoot(
 
             if (prefs.offlineModeEnabled && videoActive && !isInPip) {
                 val offlineUsedBytes = remember(downloads) { viewModel.getOfflineUsedBytes() }
+                val deviceFreeBytes = remember(downloads) { viewModel.getDeviceFreeStorageBytes(context) }
+                val hasFolderPermission = remember(prefs.customDownloadFolderUri) {
+                    viewModel.hasCustomFolderPermission(context)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -565,8 +569,11 @@ private fun StreamForgeRoot(
                         downloads = downloads,
                         preferences = prefs,
                         usedBytes = offlineUsedBytes,
+                        deviceFreeBytes = deviceFreeBytes,
+                        hasCustomFolderPermission = hasFolderPermission,
                         onPlayOffline = ::playLocalDownload,
                         onExtractAudio = viewModel::extractAudioFromDownload,
+                        onExportToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
                         onOpenDownloadsManager = {
                             viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
                             viewModel.selectTab(MainTab.FORGE)
@@ -716,6 +723,15 @@ private fun StreamForgeRoot(
                         onSetAutoDownloadStorageMode = viewModel::setAutoDownloadStorageMode,
                         onSetSmartStorageLimitMb = viewModel::setSmartStorageLimitMb,
                         onPickCustomDownloadFolder = { uri -> viewModel.setCustomDownloadFolder(context, uri) },
+                        onRevokeCustomDownloadFolder = { viewModel.revokeCustomDownloadFolder(context) },
+                        hasCustomFolderPermission = remember(prefs.customDownloadFolderUri) {
+                            viewModel.hasCustomFolderPermission(context)
+                        },
+                        deviceFreeBytes = remember(downloads) { viewModel.getDeviceFreeStorageBytes(context) },
+                        deviceTotalBytes = remember(downloads) { viewModel.getDeviceTotalStorageBytes(context) },
+                        onExportDownloadToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
+                        onClearAutoSavedDownloads = viewModel::clearAutoSavedOfflineFiles,
+                        onClearAllDownloads = viewModel::clearAllOfflineFiles,
                         onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
                         onToggleBlockShorts = viewModel::setBlockShortsEnabled,

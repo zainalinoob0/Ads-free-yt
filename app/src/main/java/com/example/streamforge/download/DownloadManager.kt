@@ -232,6 +232,18 @@ class DownloadManager(
         }
     }
 
+    fun clearAutoSavedDownloads(): Int {
+        val targets = _downloads.value.filter { it.status == DownloadStatus.COMPLETED && it.isAutoSaved }
+        targets.forEach { cancelAndRemove(it.id) }
+        return targets.size
+    }
+
+    fun clearAllCompletedDownloads(): Int {
+        val targets = _downloads.value.filter { it.status == DownloadStatus.COMPLETED }
+        targets.forEach { cancelAndRemove(it.id) }
+        return targets.size
+    }
+
     private fun defaultUserAgentFor(url: String): String? {
         val lower = url.lowercase()
         return if (lower.contains("googlevideo.com")) {
@@ -357,8 +369,12 @@ class DownloadManager(
                     partFile.renameTo(finalFile)
 
                     // Copy to custom user-selected SAF folder if provided
+                    var safCopyWarning: String? = null
                     initialItem.safTreeUri?.let { treeUriStr ->
-                        copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
+                        val copied = copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
+                        if (!copied) {
+                            safCopyWarning = "Saved in app storage (grant Custom Folder access again to mirror externally)"
+                        }
                     }
 
                     val finished = updateAndGet(initialItem.id) {
@@ -367,6 +383,7 @@ class DownloadManager(
                             downloadedBytes = finalFile.length(),
                             totalBytes = maxOf(totalBytes, finalFile.length()),
                             speedBytesPerSec = 0L,
+                            errorMessage = safCopyWarning,
                         )
                     }
                     if (finished != null) {
@@ -483,30 +500,25 @@ class DownloadManager(
     private fun sanitizeFileName(name: String): String =
         name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "download.bin" }
 
-    private fun copyFileToSafTree(sourceFile: File, treeUri: Uri, displayName: String) {
-        runCatching {
+    private fun copyFileToSafTree(sourceFile: File, treeUri: Uri, displayName: String): Boolean {
+        return runCatching {
             val resolver = context.contentResolver
             val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val mimeType = when (displayName.substringAfterLast('.', "").lowercase()) {
-                "webm" -> "video/webm"
-                "m4a" -> "audio/mp4"
-                "mp3" -> "audio/mpeg"
-                "mkv" -> "video/x-matroska"
-                else -> "video/mp4"
-            }
+            val mimeType = StorageAccessHelper.mimeTypeFor(displayName)
             val destUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
                 mimeType,
                 sanitizeFileName(displayName),
-            ) ?: return
+            ) ?: return false
             resolver.openOutputStream(destUri)?.use { out ->
                 sourceFile.inputStream().use { input ->
                     input.copyTo(out, bufferSize = 16 * 1024)
                 }
-            }
-        }
+            } ?: return false
+            true
+        }.getOrDefault(false)
     }
 
     private fun ensureNotificationChannel() {

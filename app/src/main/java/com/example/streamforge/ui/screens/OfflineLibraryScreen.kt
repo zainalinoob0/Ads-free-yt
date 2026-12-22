@@ -21,12 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -64,8 +66,11 @@ fun OfflineLibraryScreen(
     downloads: List<DownloadItem>,
     preferences: AppPreferences,
     usedBytes: Long,
+    deviceFreeBytes: Long,
+    hasCustomFolderPermission: Boolean,
     onPlayOffline: (DownloadItem) -> Unit,
     onExtractAudio: (DownloadItem) -> Unit,
+    onExportToDevice: (DownloadItem) -> Unit,
     onOpenDownloadsManager: () -> Unit,
     onGoOnline: () -> Unit,
     modifier: Modifier = Modifier,
@@ -85,15 +90,21 @@ fun OfflineLibraryScreen(
         }
     }
 
-    val storageSummary = if (preferences.autoDownloadStorageMode == StorageMode.SMART) {
-        val capLabel = if (preferences.smartStorageLimitMb > 0) {
-            if (preferences.smartStorageLimitMb >= 1024) "${preferences.smartStorageLimitMb / 1024} GB" else "${preferences.smartStorageLimitMb} MB"
+    val storageSummary = buildString {
+        if (preferences.autoDownloadStorageMode == StorageMode.SMART) {
+            val capLabel = if (preferences.smartStorageLimitMb > 0) {
+                if (preferences.smartStorageLimitMb >= 1024) "${preferences.smartStorageLimitMb / 1024} GB" else "${preferences.smartStorageLimitMb} MB"
+            } else {
+                "Unlimited"
+            }
+            append("Smart Storage • ${formatBytes(usedBytes)} / $capLabel")
         } else {
-            "Unlimited"
+            val status = if (hasCustomFolderPermission) "Access granted" else "Grant needed"
+            append("${preferences.customDownloadFolderLabel} • $status")
         }
-        "Smart Storage • ${formatBytes(usedBytes)} / $capLabel"
-    } else {
-        "Custom Folder • ${preferences.customDownloadFolderLabel}"
+        if (deviceFreeBytes > 0L) {
+            append(" • ${formatBytes(deviceFreeBytes)} free")
+        }
     }
 
     Column(
@@ -288,8 +299,18 @@ fun OfflineLibraryScreen(
                                     ) {
                                         Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("To Audio")
+                                        Text("To Audio", maxLines = 1)
                                     }
+                                }
+                                IconButton(
+                                    onClick = { onExportToDevice(item) },
+                                    modifier = Modifier.testTag("offline_export_device_${item.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FileDownload,
+                                        contentDescription = "Save copy to device Downloads/AloneTube",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
                                 }
                             }
                         }

@@ -36,7 +36,10 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -149,6 +152,13 @@ fun HubScreen(
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
     onPickCustomDownloadFolder: (Uri) -> Unit,
+    onRevokeCustomDownloadFolder: () -> Unit,
+    hasCustomFolderPermission: Boolean,
+    deviceFreeBytes: Long,
+    deviceTotalBytes: Long,
+    onExportDownloadToDevice: (DownloadItem) -> Unit,
+    onClearAutoSavedDownloads: () -> Unit,
+    onClearAllDownloads: () -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
@@ -212,6 +222,12 @@ fun HubScreen(
             onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
             onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
             onPickCustomDownloadFolder = onPickCustomDownloadFolder,
+            onRevokeCustomDownloadFolder = onRevokeCustomDownloadFolder,
+            hasCustomFolderPermission = hasCustomFolderPermission,
+            deviceFreeBytes = deviceFreeBytes,
+            deviceTotalBytes = deviceTotalBytes,
+            onClearAutoSavedDownloads = onClearAutoSavedDownloads,
+            onClearAllDownloads = onClearAllDownloads,
             onSetPreferredMaxQuality = onSetPreferredMaxQuality,
             onToggleDesktopSite = onToggleDesktopSite,
             onSetTextZoom = onSetTextZoom,
@@ -300,6 +316,13 @@ fun HubScreen(
                 onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
                 onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
                 onPickCustomDownloadFolder = onPickCustomDownloadFolder,
+                onRevokeCustomDownloadFolder = onRevokeCustomDownloadFolder,
+                hasCustomFolderPermission = hasCustomFolderPermission,
+                deviceFreeBytes = deviceFreeBytes,
+                deviceTotalBytes = deviceTotalBytes,
+                onExportToDevice = onExportDownloadToDevice,
+                onClearAutoSaved = onClearAutoSavedDownloads,
+                onClearAll = onClearAllDownloads,
                 onEnqueue = onEnqueueDownload,
                 onPause = onPauseDownload,
                 onResume = onResumeDownload,
@@ -519,6 +542,13 @@ private fun DownloadsSection(
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
     onPickCustomDownloadFolder: (Uri) -> Unit,
+    onRevokeCustomDownloadFolder: () -> Unit,
+    hasCustomFolderPermission: Boolean,
+    deviceFreeBytes: Long,
+    deviceTotalBytes: Long,
+    onExportToDevice: (DownloadItem) -> Unit,
+    onClearAutoSaved: () -> Unit,
+    onClearAll: () -> Unit,
     onEnqueue: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -530,7 +560,9 @@ private fun DownloadsSection(
     val autoOfflineDownloadEnabled = preferences.autoOfflineDownloadEnabled
     var linkInput by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") }
+    var showClearAllConfirm by remember { mutableStateOf(false) }
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
+    val autoSavedCount = downloads.count { it.status == DownloadStatus.COMPLETED && it.isAutoSaved }
     val usedBytes = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.COMPLETED }.sumOf { it.downloadedBytes }
     }
@@ -785,6 +817,129 @@ private fun DownloadsSection(
         }
 
         item {
+            val deviceUsedRatio = if (deviceTotalBytes > 0L) {
+                ((deviceTotalBytes - deviceFreeBytes).toFloat() / deviceTotalBytes.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (hasCustomFolderPermission) Icons.Filled.VerifiedUser else Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            tint = if (hasCustomFolderPermission) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Storage Access & Management",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = if (hasCustomFolderPermission) {
+                                    "Folder permission granted: ${preferences.customDownloadFolderLabel}"
+                                } else {
+                                    "App private storage active — grant a folder to save offline copies anywhere"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill(
+                            text = if (hasCustomFolderPermission) "GRANTED" else "APP ONLY",
+                            color = if (hasCustomFolderPermission) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+
+                    if (deviceTotalBytes > 0L) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { deviceUsedRatio },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = if (deviceUsedRatio > 0.9f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "AloneTube: ${formatBytes(usedBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${formatBytes(deviceFreeBytes)} free of ${formatBytes(deviceTotalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { folderPicker.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dl_grant_folder_permission_btn"),
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (hasCustomFolderPermission) "Change Folder" else "Grant Folder", maxLines = 1)
+                        }
+                        if (hasCustomFolderPermission) {
+                            OutlinedButton(
+                                onClick = onRevokeCustomDownloadFolder,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("dl_revoke_folder_permission_btn"),
+                            ) {
+                                Text("Revoke", maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearAutoSaved,
+                            enabled = autoSavedCount > 0,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dl_clear_autosaved_btn"),
+                        ) {
+                            Text("Free Auto ($autoSavedCount)", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { showClearAllConfirm = true },
+                            enabled = offlineReadyCount > 0,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dl_clear_all_btn"),
+                        ) {
+                            Text("Clear All ($offlineReadyCount)", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -929,8 +1084,18 @@ private fun DownloadsSection(
                                     ) {
                                         Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("To Audio")
+                                        Text("To Audio", maxLines = 1)
                                     }
+                                }
+                                IconButton(
+                                    onClick = { onExportToDevice(item) },
+                                    modifier = Modifier.testTag("download_export_device_${item.id}"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.FileDownload,
+                                        contentDescription = "Save copy to device Downloads/AloneTube",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
                         }
@@ -946,5 +1111,29 @@ private fun DownloadsSection(
                 }
             }
         }
+    }
+
+    if (showClearAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllConfirm = false },
+            title = { Text("Clear all offline files?") },
+            text = {
+                Text("This removes $offlineReadyCount completed offline download(s) from AloneTube app storage to free up space. Copies exported to your Downloads folder or custom folder stay safe.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAllConfirm = false
+                        onClearAll()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_all_offline_btn"),
+                ) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllConfirm = false }) { Text("Cancel") }
+            },
+        )
     }
 }

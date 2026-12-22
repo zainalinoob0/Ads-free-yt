@@ -183,6 +183,12 @@ fun SettingsHubScreen(
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
     onPickCustomDownloadFolder: (android.net.Uri) -> Unit,
+    onRevokeCustomDownloadFolder: () -> Unit,
+    hasCustomFolderPermission: Boolean,
+    deviceFreeBytes: Long,
+    deviceTotalBytes: Long,
+    onClearAutoSavedDownloads: () -> Unit,
+    onClearAllDownloads: () -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -273,6 +279,12 @@ fun SettingsHubScreen(
                 onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
                 onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
                 onPickCustomDownloadFolder = onPickCustomDownloadFolder,
+                onRevokeCustomDownloadFolder = onRevokeCustomDownloadFolder,
+                hasCustomFolderPermission = hasCustomFolderPermission,
+                deviceFreeBytes = deviceFreeBytes,
+                deviceTotalBytes = deviceTotalBytes,
+                onClearAutoSavedDownloads = onClearAutoSavedDownloads,
+                onClearAllDownloads = onClearAllDownloads,
                 onSetPreferredMaxQuality = onSetPreferredMaxQuality,
                 onToggleDesktopSite = onToggleDesktopSite,
                 onSetTextZoom = onSetTextZoom,
@@ -479,6 +491,12 @@ private fun PreferencesSubPage(
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
     onPickCustomDownloadFolder: (android.net.Uri) -> Unit,
+    onRevokeCustomDownloadFolder: () -> Unit,
+    hasCustomFolderPermission: Boolean,
+    deviceFreeBytes: Long,
+    deviceTotalBytes: Long,
+    onClearAutoSavedDownloads: () -> Unit,
+    onClearAllDownloads: () -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -582,6 +600,62 @@ private fun PreferencesSubPage(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Choose folder: ${prefs.customDownloadFolderLabel}")
+                        }
+                    }
+                    HorizontalDivider()
+                    val freeSummary = if (deviceTotalBytes > 0L) {
+                        val freeGb = deviceFreeBytes / (1024.0 * 1024.0 * 1024.0)
+                        val totalGb = deviceTotalBytes / (1024.0 * 1024.0 * 1024.0)
+                        String.format("%.1f GB free of %.1f GB", freeGb, totalGb)
+                    } else {
+                        "Device storage ready"
+                    }
+                    Text(
+                        text = if (hasCustomFolderPermission) {
+                            "Folder access: Granted (${prefs.customDownloadFolderLabel}) • $freeSummary"
+                        } else {
+                            "Folder access: App private storage • $freeSummary"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { folderPicker.launch(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (hasCustomFolderPermission) "Change Folder" else "Grant Folder", maxLines = 1)
+                        }
+                        if (hasCustomFolderPermission) {
+                            OutlinedButton(
+                                onClick = onRevokeCustomDownloadFolder,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Revoke", maxLines = 1)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onClearAutoSavedDownloads,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Free Auto-Saved", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onClearAllDownloads,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Clear All", maxLines = 1)
                         }
                     }
                 }
