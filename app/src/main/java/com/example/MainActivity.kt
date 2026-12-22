@@ -29,16 +29,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -76,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.SourceType
 import com.example.streamforge.model.ToolbarAction
@@ -299,13 +306,21 @@ private fun StreamForgeRoot(viewModel: StreamForgeViewModel) {
             sleepTimerMin = sleepTimerMin,
             desktopSite = prefs.desktopSite,
             adBlockedCount = adBlockStats.blockedCount,
+            customDownloadSites = customDownloadSites,
             isTopBar = prefs.toolbarPosition == ToolbarPosition.TOP,
             isActionActive = ::isActionActive,
             onActionClick = ::handleToolbarAction,
+            onOpenDownloadQueue = {
+                viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
+                viewModel.selectTab(MainTab.FORGE)
+            },
+            onOpenCustomDownloadSite = { site ->
+                viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
+            },
         )
     }
 
-    // Hide toolbar when full-screen Settings hub is open so it matches the clean NouTube settings screenshots
+    // Hide toolbar & floating menu when full-screen Settings hub is open so it matches the clean NouTube settings screenshots
     val showToolbar = !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
 
     Scaffold(
@@ -572,6 +587,33 @@ private fun StreamForgeRoot(viewModel: StreamForgeViewModel) {
                     )
                 }
             }
+
+            // Always-accessible floating 3-dot all-options menu in the top-right corner when toolbar is at Bottom
+            if (showToolbar && prefs.toolbarPosition == ToolbarPosition.BOTTOM) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .zIndex(10f),
+                ) {
+                    TopRightAllOptionsMenu(
+                        selectedTab = selectedTab,
+                        sleepTimerMin = sleepTimerMin,
+                        desktopSite = prefs.desktopSite,
+                        adBlockedCount = adBlockStats.blockedCount,
+                        customDownloadSites = customDownloadSites,
+                        useFloatingBackdrop = true,
+                        onActionClick = ::handleToolbarAction,
+                        onOpenDownloadQueue = {
+                            viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
+                            viewModel.selectTab(MainTab.FORGE)
+                        },
+                        onOpenCustomDownloadSite = { site ->
+                            viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -677,12 +719,13 @@ private fun CompactNouTubeToolbar(
     sleepTimerMin: Int?,
     desktopSite: Boolean,
     adBlockedCount: Int,
+    customDownloadSites: List<CustomDownloadSite>,
     isTopBar: Boolean,
     isActionActive: (ToolbarAction) -> Boolean,
     onActionClick: (ToolbarAction) -> Unit,
+    onOpenDownloadQueue: () -> Unit,
+    onOpenCustomDownloadSite: (CustomDownloadSite) -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 1.dp,
@@ -738,143 +781,240 @@ private fun CompactNouTubeToolbar(
                     }
                 }
 
-                // Overflow ⋮ menu holding ALL other StreamForge custom features & browser controls
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("tb_overflow_menu"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = "More tools and custom features",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (selectedTab == MainTab.MUSIC) "Switch to YouTube" else "Switch to YouTube Music") },
-                            leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.SWITCH_YT_MUSIC)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Custom Download Current") },
-                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.DOWNLOADS)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Open URL / Magnet") },
-                            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.OPEN_URL)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share Current Link") },
-                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.SHARE)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (desktopSite) "Desktop Site: ON" else "Desktop Site: OFF") },
-                            leadingIcon = { Icon(Icons.Filled.DesktopWindows, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.DESKTOP)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (sleepTimerMin != null) "Sleep Timer ($sleepTimerMin min)" else "Sleep Timer") },
-                            leadingIcon = { Icon(Icons.Filled.Bedtime, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.SLEEP_TIMER)
-                            },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("InnerTube API Player") },
-                            leadingIcon = { Icon(Icons.Filled.SmartDisplay, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.INNERTUBE)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Library & Launcher") },
-                            leadingIcon = { Icon(Icons.Filled.VideoLibrary, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.LIBRARY)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("RSS Channels Feed") },
-                            leadingIcon = { Icon(Icons.Filled.RssFeed, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.FEEDS)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Torrent Streaming") },
-                            leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.TORRENT)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Ad Blocker ($adBlockedCount blocked)") },
-                            leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.ADBLOCK)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Plugins (.sfplugin)") },
-                            leadingIcon = { Icon(Icons.Filled.Extension, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.PLUGINS)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Accounts & Profiles") },
-                            leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.ACCOUNTS)
-                            },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Settings") },
-                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onActionClick(ToolbarAction.SETTINGS)
-                            },
-                        )
-                    }
+                // When toolbar is positioned at TOP, host the unified top-right 3-dot menu right here
+                if (isTopBar) {
+                    TopRightAllOptionsMenu(
+                        selectedTab = selectedTab,
+                        sleepTimerMin = sleepTimerMin,
+                        desktopSite = desktopSite,
+                        adBlockedCount = adBlockedCount,
+                        customDownloadSites = customDownloadSites,
+                        useFloatingBackdrop = false,
+                        onActionClick = onActionClick,
+                        onOpenDownloadQueue = onOpenDownloadQueue,
+                        onOpenCustomDownloadSite = onOpenCustomDownloadSite,
+                    )
                 }
             }
             if (isTopBar) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             }
+        }
+    }
+}
+
+@Composable
+private fun TopRightAllOptionsMenu(
+    selectedTab: MainTab,
+    sleepTimerMin: Int?,
+    desktopSite: Boolean,
+    adBlockedCount: Int,
+    customDownloadSites: List<CustomDownloadSite>,
+    useFloatingBackdrop: Boolean,
+    onActionClick: (ToolbarAction) -> Unit,
+    onOpenDownloadQueue: () -> Unit,
+    onOpenCustomDownloadSite: (CustomDownloadSite) -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier.testTag("top_right_overflow_menu"),
+        ) {
+            Box(
+                modifier = if (useFloatingBackdrop) {
+                    Modifier
+                        .size(36.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                            shape = CircleShape,
+                        )
+                } else {
+                    Modifier.size(34.dp)
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = "All options",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            // Core playback & navigation
+            DropdownMenuItem(
+                text = { Text(if (selectedTab == MainTab.MUSIC) "Switch to YouTube" else "Switch to YouTube Music") },
+                leadingIcon = { Icon(Icons.Filled.SwapHoriz, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.SWITCH_YT_MUSIC)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Custom Download Current") },
+                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.DOWNLOADS)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Downloads Queue") },
+                leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onOpenDownloadQueue()
+                },
+            )
+            customDownloadSites.forEach { site ->
+                DropdownMenuItem(
+                    text = { Text("Site: ${site.name}") },
+                    leadingIcon = { Icon(Icons.Filled.Language, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenCustomDownloadSite(site)
+                    },
+                )
+            }
+            HorizontalDivider()
+            // Browser controls
+            DropdownMenuItem(
+                text = { Text("Back") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.BACK)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Forward") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.FORWARD)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Reload") },
+                leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.RELOAD)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Home") },
+                leadingIcon = { Icon(Icons.Filled.Home, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.HOME)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Open URL / Magnet") },
+                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.OPEN_URL)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Share Current Link") },
+                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.SHARE)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (desktopSite) "Desktop Site: ON" else "Desktop Site: OFF") },
+                leadingIcon = { Icon(Icons.Filled.DesktopWindows, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.DESKTOP)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (sleepTimerMin != null) "Sleep Timer ($sleepTimerMin min)" else "Sleep Timer") },
+                leadingIcon = { Icon(Icons.Filled.Bedtime, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.SLEEP_TIMER)
+                },
+            )
+            HorizontalDivider()
+            // Custom StreamForge engines
+            DropdownMenuItem(
+                text = { Text("InnerTube API Player") },
+                leadingIcon = { Icon(Icons.Filled.SmartDisplay, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.INNERTUBE)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Library & Launcher") },
+                leadingIcon = { Icon(Icons.Filled.VideoLibrary, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.LIBRARY)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("RSS Channels Feed") },
+                leadingIcon = { Icon(Icons.Filled.RssFeed, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.FEEDS)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Torrent Streaming") },
+                leadingIcon = { Icon(Icons.Filled.Public, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.TORRENT)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Ad Blocker ($adBlockedCount blocked)") },
+                leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.ADBLOCK)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Plugins (.sfplugin)") },
+                leadingIcon = { Icon(Icons.Filled.Extension, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.PLUGINS)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Accounts & Profiles") },
+                leadingIcon = { Icon(Icons.Filled.AccountCircle, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.ACCOUNTS)
+                },
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Settings") },
+                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onActionClick(ToolbarAction.SETTINGS)
+                },
+            )
         }
     }
 }
