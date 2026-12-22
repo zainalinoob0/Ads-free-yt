@@ -18,33 +18,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.SmartDisplay
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,8 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -762,22 +740,11 @@ fun AdFreeYouTubeWebView(
     var lastDesktopSite by remember { mutableStateOf(preferences.desktopSite) }
     var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
     var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
-    var fullscreenLocked by remember { mutableStateOf(false) }
-    var showFullscreenUnlockPill by remember { mutableStateOf(true) }
-    var unlockRevealCounter by remember { mutableIntStateOf(0) }
-    var isVideoPlaying by remember { mutableStateOf(false) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isInPip, webViewRef) {
         val flag = if (isInPip) "true" else "false"
         webViewRef?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode($flag);", null)
-    }
-
-    LaunchedEffect(fullscreenLocked, unlockRevealCounter) {
-        if (fullscreenLocked && showFullscreenUnlockPill) {
-            kotlinx.coroutines.delay(3500L)
-            showFullscreenUnlockPill = false
-        }
     }
 
     fun exitFullscreen() {
@@ -875,10 +842,8 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    BackHandler(enabled = fullscreenLocked || customFullscreenView != null || canGoBack) {
-        if (fullscreenLocked) {
-            // Swallow Back press while fullscreen touch lock is active
-        } else if (customFullscreenView != null) {
+    BackHandler(enabled = customFullscreenView != null || canGoBack) {
+        if (customFullscreenView != null) {
             exitFullscreen()
         } else {
             webViewRef?.goBack()
@@ -956,7 +921,6 @@ fun AdFreeYouTubeWebView(
                             @JavascriptInterface
                             fun onPlaybackStateChanged(playing: Boolean) {
                                 post {
-                                    isVideoPlaying = playing
                                     onPlaybackStateChanged?.invoke(playing)
                                 }
                             }
@@ -964,7 +928,6 @@ fun AdFreeYouTubeWebView(
                             @JavascriptInterface
                             fun onPlaybackContextChanged(playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) {
                                 post {
-                                    isVideoPlaying = playing
                                     onPlaybackStateChanged?.invoke(playing)
                                     onPlaybackContextChanged?.invoke(playing, isWatchOrShort, isShort)
                                 }
@@ -1139,33 +1102,20 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // True full-screen HTML5 video dialog with Back, Lock (Back-to-reveal Unlock), PiP, In-App Player, Download & Exit
+    // Pure distraction-free full-screen HTML5 video (no floating overlay buttons)
     val fsView = customFullscreenView
     if (fsView != null) {
         Dialog(
-            onDismissRequest = {
-                if (fullscreenLocked) {
-                    showFullscreenUnlockPill = true
-                    unlockRevealCounter += 1
-                } else {
-                    exitFullscreen()
-                }
-            },
+            onDismissRequest = { exitFullscreen() },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
-                dismissOnBackPress = false,
+                dismissOnBackPress = true,
                 dismissOnClickOutside = false,
             ),
         ) {
-            // Intercept Back inside Dialog window: reveal Lock/Unlock when locked, exit fullscreen otherwise
             BackHandler(enabled = true) {
-                if (fullscreenLocked) {
-                    showFullscreenUnlockPill = true
-                    unlockRevealCounter += 1
-                } else {
-                    exitFullscreen()
-                }
+                exitFullscreen()
             }
 
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -1184,159 +1134,6 @@ fun AdFreeYouTubeWebView(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (fullscreenLocked) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        val isDown = event.changes.any { it.pressed && !it.previousPressed }
-                                        if (isDown) {
-                                            showFullscreenUnlockPill = true
-                                            unlockRevealCounter += 1
-                                        }
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            },
-                    )
-                    AnimatedVisibility(
-                        visible = showFullscreenUnlockPill,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp),
-                    ) {
-                        Surface(
-                            onClick = { fullscreenLocked = false },
-                            color = Color.Black.copy(alpha = 0.82f),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("yt_fullscreen_unlock_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.LockOpen,
-                                    contentDescription = "Unlock fullscreen controls",
-                                    tint = Color.White,
-                                )
-                                Text(
-                                    text = "Locked • Tap to Unlock",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    // Top-left Back button so user can go back directly from fullscreen
-                    IconButton(
-                        onClick = { exitFullscreen() },
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(12.dp)
-                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                            .testTag("yt_fullscreen_back_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Go back from fullscreen",
-                            tint = Color.White,
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                fullscreenLocked = true
-                                showFullscreenUnlockPill = true
-                                unlockRevealCounter += 1
-                            },
-                            modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                .testTag("yt_fullscreen_lock_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "Lock screen touches",
-                                tint = Color.White,
-                            )
-                        }
-                        if (onOpenInAppPlayer != null) {
-                            IconButton(
-                                onClick = {
-                                    exitFullscreen()
-                                    onOpenInAppPlayer(currentUrl)
-                                },
-                                modifier = Modifier
-                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                    .testTag("yt_fullscreen_native_player_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SmartDisplay,
-                                    contentDescription = "Play in app player",
-                                    tint = Color.White,
-                                )
-                            }
-                        }
-                        if (onEnterPip != null && isVideoPlaying) {
-                            IconButton(
-                                onClick = {
-                                    val wv = webViewRef
-                                    wv?.evaluateJavascript("document.querySelector('video')?.play()?.catch(()=>{});", null)
-                                    exitFullscreen()
-                                    if (wv != null) {
-                                        wv.postDelayed({ onEnterPip() }, 180L)
-                                    } else {
-                                        onEnterPip()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                    .testTag("yt_fullscreen_pip_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PictureInPictureAlt,
-                                    contentDescription = "Picture in picture",
-                                    tint = Color.White,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { onOpenCustomDownload(currentUrl) },
-                            modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                .testTag("yt_fullscreen_download_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "Custom download while playing",
-                                tint = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                        IconButton(
-                            onClick = { exitFullscreen() },
-                            modifier = Modifier
-                                .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                .testTag("yt_fullscreen_exit_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FullscreenExit,
-                                contentDescription = "Exit full screen",
-                                tint = Color.White,
-                            )
-                        }
-                    }
-                }
             }
         }
     }

@@ -449,8 +449,10 @@ private fun StreamForgeRoot(
         unlockRevealCounter += 1
     }
 
-    // Hide floating menu in Settings header or Picture-in-Picture
-    val showMenu = !isInPip && !isPlayerLocked && !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
+    // Hide floating menu while playing a video/Short, in Settings, locked, or in Picture-in-Picture
+    val showMenu = !isInPip && !isPlayerLocked &&
+        !(isMediaPlaying && isWatchOrShortsPage) &&
+        !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
 
     Scaffold(
