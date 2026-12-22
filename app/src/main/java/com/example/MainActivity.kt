@@ -13,20 +13,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,8 +37,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
@@ -86,7 +80,6 @@ import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.SourceType
 import com.example.streamforge.model.ToolbarAction
-import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.ui.HubSubTab
 import com.example.streamforge.ui.MainTab
 import com.example.streamforge.ui.StreamForgeViewModel
@@ -299,40 +292,13 @@ private fun StreamForgeRoot(viewModel: StreamForgeViewModel) {
         }
     }
 
-    val compactToolbar: @Composable () -> Unit = {
-        CompactNouTubeToolbar(
-            buttons = prefs.toolbarButtons,
-            selectedTab = selectedTab,
-            sleepTimerMin = sleepTimerMin,
-            desktopSite = prefs.desktopSite,
-            adBlockedCount = adBlockStats.blockedCount,
-            customDownloadSites = customDownloadSites,
-            isTopBar = prefs.toolbarPosition == ToolbarPosition.TOP,
-            isActionActive = ::isActionActive,
-            onActionClick = ::handleToolbarAction,
-            onOpenDownloadQueue = {
-                viewModel.selectHubSubTab(HubSubTab.DOWNLOADS)
-                viewModel.selectTab(MainTab.FORGE)
-            },
-            onOpenCustomDownloadSite = { site ->
-                viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
-            },
-        )
-    }
-
-    // Hide toolbar & floating menu when full-screen Settings hub is open so it matches the clean NouTube settings screenshots
-    val showToolbar = !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
+    // Hide floating top-right menu when full-screen Settings hub is open so it matches the clean Settings header
+    val showMenu = !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            if (showToolbar && prefs.toolbarPosition == ToolbarPosition.TOP) compactToolbar()
-        },
-        bottomBar = {
-            if (showToolbar && prefs.toolbarPosition == ToolbarPosition.BOTTOM) compactToolbar()
-        },
     ) { innerPadding ->
         // Keep Video & Music WebViews simultaneously alive in memory for seamless background audio
         Box(
@@ -588,8 +554,8 @@ private fun StreamForgeRoot(viewModel: StreamForgeViewModel) {
                 }
             }
 
-            // Always-accessible floating 3-dot all-options menu in the top-right corner when toolbar is at Bottom
-            if (showToolbar && prefs.toolbarPosition == ToolbarPosition.BOTTOM) {
+            // Single unified 3-dot all-options menu permanently anchored at top-right corner
+            if (showMenu) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -709,97 +675,6 @@ private fun StreamForgeRoot(viewModel: StreamForgeViewModel) {
                 viewModel.closeCustomDownload()
             },
         )
-    }
-}
-
-@Composable
-private fun CompactNouTubeToolbar(
-    buttons: List<ToolbarAction>,
-    selectedTab: MainTab,
-    sleepTimerMin: Int?,
-    desktopSite: Boolean,
-    adBlockedCount: Int,
-    customDownloadSites: List<CustomDownloadSite>,
-    isTopBar: Boolean,
-    isActionActive: (ToolbarAction) -> Boolean,
-    onActionClick: (ToolbarAction) -> Unit,
-    onOpenDownloadQueue: () -> Unit,
-    onOpenCustomDownloadSite: (CustomDownloadSite) -> Unit,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        androidx.compose.foundation.layout.Column {
-            if (!isTopBar) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Scrollable row of crisp icon-only buttons just like NouTube!
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    buttons.forEach { action ->
-                        val active = isActionActive(action)
-                        val icon = when (action) {
-                            ToolbarAction.SWITCH_YT_MUSIC -> {
-                                if (selectedTab == MainTab.MUSIC) Icons.Filled.OndemandVideo else Icons.Filled.MusicNote
-                            }
-                            else -> action.iconVector()
-                        }
-                        IconButton(
-                            onClick = { onActionClick(action) },
-                            modifier = Modifier.testTag("tb_${action.name.lowercase()}"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .background(
-                                        color = if (active) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = action.label,
-                                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // When toolbar is positioned at TOP, host the unified top-right 3-dot menu right here
-                if (isTopBar) {
-                    TopRightAllOptionsMenu(
-                        selectedTab = selectedTab,
-                        sleepTimerMin = sleepTimerMin,
-                        desktopSite = desktopSite,
-                        adBlockedCount = adBlockedCount,
-                        customDownloadSites = customDownloadSites,
-                        useFloatingBackdrop = false,
-                        onActionClick = onActionClick,
-                        onOpenDownloadQueue = onOpenDownloadQueue,
-                        onOpenCustomDownloadSite = onOpenCustomDownloadSite,
-                    )
-                }
-            }
-            if (isTopBar) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-            }
-        }
     }
 }
 

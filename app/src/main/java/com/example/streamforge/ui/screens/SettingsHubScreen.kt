@@ -345,8 +345,8 @@ private fun SettingsRootPage(
                 SettingsNavRow(
                     icon = Icons.Filled.Palette,
                     title = "Appearance",
-                    subtitle = "Toolbar position, icons, and theme.",
-                    badge = "${preferences.toolbarPosition.label.uppercase()} • ${if (preferences.darkTheme) "DARK" else "LIGHT"}",
+                    subtitle = "Theme and full-screen layout.",
+                    badge = if (preferences.darkTheme) "DARK" else "LIGHT",
                     onClick = { onOpenPage(SettingsPage.APPEARANCE) },
                     testTag = "settings_row_appearance",
                 )
@@ -716,43 +716,17 @@ private fun AppearanceSubPage(
         }
 
         item {
-            SettingsGroup(label = "TOOLBAR") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconBadge(Icons.Filled.QueuePlayNext)
-                    Spacer(Modifier.width(12.dp))
-                    Text("Toolbar position", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    SingleChoiceSegmentedButtonRow {
-                        ToolbarPosition.entries.forEachIndexed { idx, pos ->
-                            SegmentedButton(
-                                selected = prefs.toolbarPosition == pos,
-                                onClick = { onSetToolbarPosition(pos) },
-                                shape = SegmentedButtonDefaults.itemShape(idx, ToolbarPosition.entries.size),
-                                modifier = Modifier.testTag("toolbar_pos_${pos.name.lowercase()}"),
-                            ) {
-                                Text(pos.label)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            SettingsGroup(label = "TOOLBAR BUTTONS") {
-                ToolbarAction.entries.forEachIndexed { index, action ->
-                    if (index > 0) SettingsDivider()
-                    val enabled = prefs.toolbarButtons.contains(action)
-                    SettingsSwitchRow(
-                        icon = action.iconVector(),
-                        title = action.label,
-                        subtitle = if (action.group == "Custom") "StreamForge custom feature" else null,
-                        checked = enabled,
-                        onCheckedChange = { onToggleToolbarButton(action) },
+            SettingsGroup(label = "NAVIGATION") {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "Full-screen mode active",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Bottom toolbar buttons are hidden. Use the 3-dot menu (⋮) in the top-right corner to access YouTube Music, downloads, custom download websites, feeds, torrents, ad blocker, plugins, accounts, and settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
