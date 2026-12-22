@@ -18,13 +18,29 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -45,6 +63,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
 import com.example.streamforge.auth.ScreenPrivacyGuard
 import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
@@ -733,14 +752,26 @@ fun AdFreeYouTubeWebView(
     var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
 
-    // Full-screen HTML5 custom view state
+    // Full-screen HTML5 custom view & long-video-only lock state
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var previousOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
+    var isVideoPlaying by remember { mutableStateOf(false) }
+    var isLongVideoContext by remember { mutableStateOf(false) }
+    var fullscreenLocked by remember { mutableStateOf(false) }
+    var showFullscreenUnlockPill by remember { mutableStateOf(true) }
+    var unlockRevealCounter by remember { mutableIntStateOf(0) }
     var lastDesktopSite by remember { mutableStateOf(preferences.desktopSite) }
     var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
     var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(fullscreenLocked, unlockRevealCounter) {
+        if (fullscreenLocked && showFullscreenUnlockPill) {
+            delay(3500L)
+            showFullscreenUnlockPill = false
+        }
+    }
 
     LaunchedEffect(isInPip, webViewRef) {
         val flag = if (isInPip) "true" else "false"
@@ -748,6 +779,8 @@ fun AdFreeYouTubeWebView(
     }
 
     fun exitFullscreen() {
+        fullscreenLocked = false
+        showFullscreenUnlockPill = true
         customFullscreenCallback?.onCustomViewHidden()
         customFullscreenView = null
         customFullscreenCallback = null
@@ -921,6 +954,7 @@ fun AdFreeYouTubeWebView(
                             @JavascriptInterface
                             fun onPlaybackStateChanged(playing: Boolean) {
                                 post {
+                                    isVideoPlaying = playing
                                     onPlaybackStateChanged?.invoke(playing)
                                 }
                             }
@@ -928,6 +962,8 @@ fun AdFreeYouTubeWebView(
                             @JavascriptInterface
                             fun onPlaybackContextChanged(playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) {
                                 post {
+                                    isVideoPlaying = playing
+                                    isLongVideoContext = isWatchOrShort && !isShort
                                     onPlaybackStateChanged?.invoke(playing)
                                     onPlaybackContextChanged?.invoke(playing, isWatchOrShort, isShort)
                                 }
@@ -965,6 +1001,14 @@ fun AdFreeYouTubeWebView(
                             if (customFullscreenView != null) {
                                 callback?.onCustomViewHidden()
                                 return
+                            }
+                            fullscreenLocked = false
+                            showFullscreenUnlockPill = true
+                            val activeUrl = currentUrl.lowercase()
+                            if (activeUrl.contains("/shorts/")) {
+                                isLongVideoContext = false
+                            } else if (activeUrl.contains("/watch")) {
+                                isLongVideoContext = true
                             }
                             customFullscreenView = view
                             customFullscreenCallback = callback
@@ -1102,20 +1146,37 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // Pure distraction-free full-screen HTML5 video (no floating overlay buttons)
+    // Full-screen HTML5 video: show ONLY the Lock button when a long video is actively playing
     val fsView = customFullscreenView
     if (fsView != null) {
+        val showFullscreenLockButton = !fullscreenLocked &&
+            isVideoPlaying &&
+            isLongVideoContext &&
+            !currentUrl.lowercase().contains("/shorts/")
+
         Dialog(
-            onDismissRequest = { exitFullscreen() },
+            onDismissRequest = {
+                if (fullscreenLocked) {
+                    showFullscreenUnlockPill = true
+                    unlockRevealCounter += 1
+                } else {
+                    exitFullscreen()
+                }
+            },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
-                dismissOnBackPress = true,
+                dismissOnBackPress = !fullscreenLocked,
                 dismissOnClickOutside = false,
             ),
         ) {
             BackHandler(enabled = true) {
-                exitFullscreen()
+                if (fullscreenLocked) {
+                    showFullscreenUnlockPill = true
+                    unlockRevealCounter += 1
+                } else {
+                    exitFullscreen()
+                }
             }
 
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -1134,6 +1195,88 @@ fun AdFreeYouTubeWebView(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
+
+                if (fullscreenLocked) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                            showFullscreenUnlockPill = true
+                                            unlockRevealCounter += 1
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
+                    ) {
+                        AnimatedVisibility(
+                            visible = showFullscreenUnlockPill,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 16.dp),
+                        ) {
+                            Surface(
+                                onClick = { fullscreenLocked = false },
+                                color = Color.Black.copy(alpha = 0.80f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("fullscreen_unlock_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LockOpen,
+                                        contentDescription = "Unlock screen",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Locked • Tap to Unlock",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (showFullscreenLockButton) {
+                    IconButton(
+                        onClick = {
+                            fullscreenLocked = true
+                            showFullscreenUnlockPill = true
+                            unlockRevealCounter += 1
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 12.dp)
+                            .testTag("fullscreen_lock_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(
+                                    color = Color.Black.copy(alpha = 0.58f),
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Lock screen during playback",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
