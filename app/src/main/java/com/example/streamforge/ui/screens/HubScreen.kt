@@ -67,8 +67,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.streamforge.model.AdBlockStats
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.AuthAccount
+import com.example.streamforge.model.CategoryPreset
 import com.example.streamforge.model.CuratedSampleStream
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DownloadItem
@@ -159,6 +161,8 @@ fun HubScreen(
     onExportDownloadToDevice: (DownloadItem) -> Unit,
     onClearAutoSavedDownloads: () -> Unit,
     onClearAllDownloads: () -> Unit,
+    onSetFocusMode: (AppFocusMode) -> Unit,
+    onSelectCategory: (CategoryPreset) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
@@ -228,6 +232,8 @@ fun HubScreen(
             deviceTotalBytes = deviceTotalBytes,
             onClearAutoSavedDownloads = onClearAutoSavedDownloads,
             onClearAllDownloads = onClearAllDownloads,
+            onSetFocusMode = onSetFocusMode,
+            onSelectCategory = onSelectCategory,
             onSetPreferredMaxQuality = onSetPreferredMaxQuality,
             onToggleDesktopSite = onToggleDesktopSite,
             onSetTextZoom = onSetTextZoom,

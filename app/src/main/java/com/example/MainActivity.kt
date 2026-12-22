@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DownloadItem
 import com.example.streamforge.model.DownloadStatus
@@ -159,10 +160,11 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
-    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams? {
+    private fun buildPipParams(autoEnter: Boolean, isShort: Boolean = false): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val ratio = if (isShort) Rational(9, 16) else Rational(16, 9)
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
+            .setAspectRatio(ratio)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)
@@ -170,24 +172,24 @@ class MainActivity : ComponentActivity() {
         return builder.build()
     }
 
+    private fun canEnterPipNow(): Boolean {
+        val prefs = viewModel.preferences.value
+        val tab = viewModel.selectedTab.value
+        val playing = viewModel.isMediaPlaying.value
+        val onWatchOrShort = viewModel.isWatchOrShortsPage.value
+        return prefs.pipEnabled && playing && onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+    }
+
     fun syncPipParams() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val prefs = viewModel.preferences.value
-            val tab = viewModel.selectedTab.value
-            val playing = viewModel.isMediaPlaying.value
-            val shouldAuto = prefs.pipEnabled && playing && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
-            buildPipParams(shouldAuto)?.let { runCatching { setPictureInPictureParams(it) } }
+            val shouldAuto = canEnterPipNow()
+            buildPipParams(shouldAuto, viewModel.isPlayingShort.value)?.let { runCatching { setPictureInPictureParams(it) } }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val prefs = viewModel.preferences.value
-        val tab = viewModel.selectedTab.value
-        val playing = viewModel.isMediaPlaying.value
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            prefs.pipEnabled && playing && !isInPip && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
-        ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPip && canEnterPipNow()) {
             enterAppPip()
         }
     }
@@ -202,12 +204,12 @@ class MainActivity : ComponentActivity() {
 
     fun enterAppPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isInPip) {
-            if (!viewModel.isMediaPlaying.value) {
-                viewModel.postBanner("Play a video first to use Picture-in-Picture")
+            if (!viewModel.isMediaPlaying.value || !viewModel.isWatchOrShortsPage.value) {
+                viewModel.postBanner("Play a video or Short first to use Picture-in-Picture")
                 return
             }
             runCatching {
-                val params = buildPipParams(viewModel.preferences.value.pipEnabled) ?: return
+                val params = buildPipParams(canEnterPipNow(), viewModel.isPlayingShort.value) ?: return
                 enterPictureInPictureMode(params)
             }.onFailure {
                 viewModel.postBanner("Picture-in-Picture is not supported on this device")
@@ -275,6 +277,8 @@ private fun StreamForgeRoot(
     val sleepTimerMin by viewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
     val isPlayerLocked by viewModel.isPlayerLocked.collectAsStateWithLifecycle()
     val isMediaPlaying by viewModel.isMediaPlaying.collectAsStateWithLifecycle()
+    val isWatchOrShortsPage by viewModel.isWatchOrShortsPage.collectAsStateWithLifecycle()
+    val isPlayingShort by viewModel.isPlayingShort.collectAsStateWithLifecycle()
     val rssChannels by viewModel.rssChannels.collectAsStateWithLifecycle()
     val customDownloadSites by viewModel.customDownloadSites.collectAsStateWithLifecycle()
     val rssFeedResult by viewModel.rssFeedResult.collectAsStateWithLifecycle()
@@ -321,7 +325,7 @@ private fun StreamForgeRoot(
         }
     }
 
-    LaunchedEffect(selectedTab, prefs.pipEnabled, isMediaPlaying) {
+    LaunchedEffect(selectedTab, prefs.pipEnabled, isMediaPlaying, isWatchOrShortsPage, isPlayingShort) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
@@ -514,8 +518,12 @@ private fun StreamForgeRoot(
                 },
                 onEnterPip = onEnterPip,
                 onOpenInAppPlayer = { url -> viewModel.openCurrentInBackgroundPlayer(context, url) },
-                onPlaybackStateChanged = viewModel::setMediaPlaying,
+                onPlaybackStateChanged = { playing -> viewModel.setMediaPlaying(playing, isWatchOrShortsPage, isPlayingShort) },
+                onPlaybackContextChanged = viewModel::setMediaPlaying,
                 onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
+                onRecommendedVideosFound = viewModel::autoDownloadRecommended,
+                onSetFocusMode = viewModel::setFocusMode,
+                onSelectCategory = viewModel::selectCategory,
                 isInPip = isInPip,
                 modifier = Modifier
                     .fillMaxSize()
@@ -542,7 +550,8 @@ private fun StreamForgeRoot(
                     onSaveCookies = viewModel::saveBrowserCookies,
                     onEnterPip = onEnterPip,
                     onOpenInAppPlayer = { url -> viewModel.openCurrentInBackgroundPlayer(context, url) },
-                    onPlaybackStateChanged = viewModel::setMediaPlaying,
+                    onPlaybackStateChanged = { playing -> viewModel.setMediaPlaying(playing, isWatchOrShortsPage, isPlayingShort) },
+                    onPlaybackContextChanged = viewModel::setMediaPlaying,
                     onVideoOpenedForAutoDownload = viewModel::autoDownloadIfEligible,
                     isInPip = isInPip,
                     modifier = Modifier
@@ -732,6 +741,8 @@ private fun StreamForgeRoot(
                         onExportDownloadToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
                         onClearAutoSavedDownloads = viewModel::clearAutoSavedOfflineFiles,
                         onClearAllDownloads = viewModel::clearAllOfflineFiles,
+                        onSetFocusMode = viewModel::setFocusMode,
+                        onSelectCategory = viewModel::selectCategory,
                         onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
                         onToggleBlockShorts = viewModel::setBlockShortsEnabled,
@@ -908,10 +919,12 @@ private fun StreamForgeRoot(
                             autoOfflineDownloadEnabled = prefs.autoOfflineDownloadEnabled,
                             offlineReadyCount = offlineReadyCount,
                             preferredMaxQuality = prefs.preferredMaxQuality,
+                            focusMode = prefs.focusMode,
                             adBlockedCount = adBlockStats.blockedCount,
                             customDownloadSites = customDownloadSites,
                             useFloatingBackdrop = true,
                             onActionClick = ::handleToolbarAction,
+                            onSetFocusMode = viewModel::setFocusMode,
                             onDownloadAudio = {
                                 requestNotificationsIfNeeded()
                                 viewModel.openCustomDownloadForUrl(
@@ -1087,10 +1100,12 @@ private fun TopRightAllOptionsMenu(
     autoOfflineDownloadEnabled: Boolean,
     offlineReadyCount: Int,
     preferredMaxQuality: VideoQualityCap,
+    focusMode: AppFocusMode,
     adBlockedCount: Int,
     customDownloadSites: List<CustomDownloadSite>,
     useFloatingBackdrop: Boolean,
     onActionClick: (ToolbarAction) -> Unit,
+    onSetFocusMode: (AppFocusMode) -> Unit,
     onDownloadAudio: () -> Unit,
     onOpenBackgroundPlayer: () -> Unit,
     onOpenOfflineLibrary: () -> Unit,
@@ -1134,6 +1149,18 @@ private fun TopRightAllOptionsMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
+            // Focus modes: Standard, Kids, Study
+            AppFocusMode.entries.forEach { fMode ->
+                DropdownMenuItem(
+                    text = { Text("${if (focusMode == fMode) "✓ " else ""}${fMode.label}") },
+                    leadingIcon = { Icon(Icons.Filled.Shield, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onSetFocusMode(fMode)
+                    },
+                )
+            }
+            HorizontalDivider()
             // Core playback & quick controls
             DropdownMenuItem(
                 text = { Text(if (selectedTab == MainTab.MUSIC) "Switch to YouTube" else "Switch to YouTube Music") },

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DEFAULT_TOOLBAR_BUTTONS
@@ -55,6 +56,8 @@ class PreferencesStore(private val context: Context) {
         val CUSTOM_DOWNLOAD_FOLDER_URI = stringPreferencesKey("custom_download_folder_uri")
         val CUSTOM_DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("custom_download_folder_label")
         val PREFERRED_MAX_QUALITY = stringPreferencesKey("preferred_max_quality")
+        val FOCUS_MODE = stringPreferencesKey("focus_mode")
+        val SELECTED_CATEGORY = stringPreferencesKey("selected_category")
         val TEXT_ZOOM = intPreferencesKey("text_zoom")
         val TOOLBAR_POSITION = stringPreferencesKey("toolbar_position")
         val TOOLBAR_BUTTONS_JSON = stringPreferencesKey("toolbar_buttons_json")
@@ -98,6 +101,10 @@ class PreferencesStore(private val context: Context) {
             preferredMaxQuality = runCatching {
                 VideoQualityCap.valueOf(prefs[Keys.PREFERRED_MAX_QUALITY] ?: VideoQualityCap.UHD8K.name)
             }.getOrDefault(VideoQualityCap.UHD8K),
+            focusMode = runCatching {
+                AppFocusMode.valueOf(prefs[Keys.FOCUS_MODE] ?: AppFocusMode.STANDARD.name)
+            }.getOrDefault(AppFocusMode.STANDARD),
+            selectedCategory = prefs[Keys.SELECTED_CATEGORY]?.takeIf { it.isNotBlank() } ?: "all",
             textZoomPercent = (prefs[Keys.TEXT_ZOOM] ?: 100).coerceIn(75, 150),
             toolbarPosition = runCatching {
                 ToolbarPosition.valueOf(prefs[Keys.TOOLBAR_POSITION] ?: ToolbarPosition.BOTTOM.name)
@@ -240,6 +247,14 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.PREFERRED_MAX_QUALITY] = quality.name }
     }
 
+    suspend fun setFocusMode(mode: AppFocusMode) {
+        context.streamForgeDataStore.edit { it[Keys.FOCUS_MODE] = mode.name }
+    }
+
+    suspend fun setSelectedCategory(categoryId: String) {
+        context.streamForgeDataStore.edit { it[Keys.SELECTED_CATEGORY] = categoryId.ifBlank { "all" } }
+    }
+
     suspend fun setTextZoom(percent: Int) {
         context.streamForgeDataStore.edit { it[Keys.TEXT_ZOOM] = percent.coerceIn(75, 150) }
     }
@@ -343,6 +358,8 @@ class PreferencesStore(private val context: Context) {
             .put("autoDownloadStorageMode", p.autoDownloadStorageMode.name)
             .put("smartStorageLimitMb", p.smartStorageLimitMb)
             .put("preferredMaxQuality", p.preferredMaxQuality.name)
+            .put("focusMode", p.focusMode.name)
+            .put("selectedCategory", p.selectedCategory)
             .put("desktopSite", p.desktopSite)
             .put("textZoomPercent", p.textZoomPercent)
             .put("toolbarPosition", p.toolbarPosition.name)
@@ -391,6 +408,13 @@ class PreferencesStore(private val context: Context) {
             if (o.has("preferredMaxQuality")) {
                 runCatching { VideoQualityCap.valueOf(o.getString("preferredMaxQuality")) }
                     .getOrNull()?.let { prefs[Keys.PREFERRED_MAX_QUALITY] = it.name }
+            }
+            if (o.has("focusMode")) {
+                runCatching { AppFocusMode.valueOf(o.getString("focusMode")) }
+                    .getOrNull()?.let { prefs[Keys.FOCUS_MODE] = it.name }
+            }
+            if (o.has("selectedCategory")) {
+                prefs[Keys.SELECTED_CATEGORY] = o.optString("selectedCategory", "all").ifBlank { "all" }
             }
             if (o.has("desktopSite")) prefs[Keys.DESKTOP_SITE] = o.optBoolean("desktopSite", false)
             if (o.has("textZoomPercent")) prefs[Keys.TEXT_ZOOM] = o.optInt("textZoomPercent", 100).coerceIn(75, 150)

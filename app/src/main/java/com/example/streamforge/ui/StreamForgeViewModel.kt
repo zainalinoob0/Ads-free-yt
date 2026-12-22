@@ -186,6 +186,12 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val _isMediaPlaying = MutableStateFlow(false)
     val isMediaPlaying: StateFlow<Boolean> = _isMediaPlaying.asStateFlow()
 
+    private val _isWatchOrShortsPage = MutableStateFlow(false)
+    val isWatchOrShortsPage: StateFlow<Boolean> = _isWatchOrShortsPage.asStateFlow()
+
+    private val _isPlayingShort = MutableStateFlow(false)
+    val isPlayingShort: StateFlow<Boolean> = _isPlayingShort.asStateFlow()
+
     private var sleepTimerJob: Job? = null
     private val autoQueuedVideoIds = mutableSetOf<String>()
 
@@ -645,12 +651,32 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun autoDownloadIfEligible(rawUrl: String) {
+        autoDownloadSingle(rawUrl, announce = true)
+    }
+
+    fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
-        if (!prefs.autoOfflineDownloadEnabled) return
+        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
+        val maxQueuedPerScan = 2
+        var queued = 0
+        for (rawUrl in urls) {
+            if (queued >= maxQueuedPerScan) break
+            if (autoDownloadSingle(rawUrl, announce = false)) {
+                queued += 1
+            }
+        }
+        if (queued > 0) {
+            _statusBanner.value = "Auto-saving $queued recommended video/Short(s) offline"
+        }
+    }
+
+    private fun autoDownloadSingle(rawUrl: String, announce: Boolean): Boolean {
+        val prefs = preferences.value
+        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
         val detected = SourceDetector.detect(rawUrl)
-        val vid = detected.videoId ?: return
-        if (!autoQueuedVideoIds.add(vid)) return
-        if (downloadManager.hasDownloadMatching(vid)) return
+        val vid = detected.videoId ?: return false
+        if (!autoQueuedVideoIds.add(vid)) return false
+        if (downloadManager.hasDownloadMatching(vid)) return false
 
         viewModelScope.launch {
             innerTube.player(vid)
@@ -705,10 +731,13 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             sourceUrl = rawUrl,
                             userAgent = best.clientUserAgent,
                         )
-                        _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (dlQuality.audioOnly) "Audio" else best.qualityLabel}): ${info.title}"
+                        if (announce) {
+                            _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (dlQuality.audioOnly) "Audio" else best.qualityLabel}): ${info.title}"
+                        }
                     }
                 }
         }
+        return true
     }
 
     fun extractAudioFromDownload(item: DownloadItem) {
@@ -1118,8 +1147,76 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun getOfflineUsedBytes(): Long = downloadManager.getTotalUsedBytes()
 
-    fun setMediaPlaying(playing: Boolean) {
+    fun setMediaPlaying(playing: Boolean, isWatchOrShort: Boolean = false, isShort: Boolean = false) {
         _isMediaPlaying.value = playing
+        _isWatchOrShortsPage.value = isWatchOrShort
+        _isPlayingShort.value = isShort
+    }
+
+    fun setFocusMode(mode: com.example.streamforge.model.AppFocusMode) {
+        viewModelScope.launch {
+            prefsStore.setFocusMode(mode)
+            val cats = com.example.streamforge.model.categoriesForMode(mode)
+            val firstCat = cats.firstOrNull()
+            when (mode) {
+                com.example.streamforge.model.AppFocusMode.KIDS -> {
+                    prefsStore.setBlockShorts(true)
+                    prefsStore.setHideShortsNavbar(true)
+                    prefsStore.setHideComments(true)
+                    prefsStore.setHideAskAiButton(true)
+                    prefsStore.setHideEndScreens(true)
+                    prefsStore.setDisableAutoplay(true)
+                    if (firstCat != null) {
+                        prefsStore.setSelectedCategory(firstCat.id)
+                        _youtubeWebUrl.value = firstCat.url
+                        _youtubeReloadToken.value += 1
+                    }
+                    _statusBanner.value = "Kids Mode ON — safe categories, Shorts & comments hidden"
+                }
+                com.example.streamforge.model.AppFocusMode.STUDY -> {
+                    prefsStore.setBlockShorts(true)
+                    prefsStore.setHideShortsNavbar(true)
+                    prefsStore.setHideHomeFeed(true)
+                    prefsStore.setHideRelatedVideos(true)
+                    prefsStore.setHideComments(true)
+                    prefsStore.setHideEndScreens(true)
+                    prefsStore.setHideMixPlaylist(true)
+                    prefsStore.setDisableAutoplay(true)
+                    if (firstCat != null) {
+                        prefsStore.setSelectedCategory(firstCat.id)
+                        _youtubeWebUrl.value = firstCat.url
+                        _youtubeReloadToken.value += 1
+                    }
+                    _statusBanner.value = "Study Mode ON — distraction-free learning feed"
+                }
+                com.example.streamforge.model.AppFocusMode.STANDARD -> {
+                    prefsStore.setHideHomeFeed(false)
+                    prefsStore.setHideRelatedVideos(false)
+                    prefsStore.setHideComments(false)
+                    prefsStore.setHideShortsNavbar(false)
+                    prefsStore.setSelectedCategory("all")
+                    _youtubeWebUrl.value = "https://m.youtube.com"
+                    _youtubeReloadToken.value += 1
+                    _statusBanner.value = "Standard Mode active — all categories enabled"
+                }
+            }
+            _youtubeMode.value = YouTubeMode.AD_FREE_WEB
+            _selectedTab.value = MainTab.VIDEO
+        }
+    }
+
+    fun selectCategory(preset: com.example.streamforge.model.CategoryPreset) {
+        viewModelScope.launch {
+            prefsStore.setSelectedCategory(preset.id)
+            if (preset.id == "shorts") {
+                prefsStore.setBlockShorts(false)
+            }
+            _youtubeWebUrl.value = preset.url
+            _youtubeMode.value = YouTubeMode.AD_FREE_WEB
+            _selectedTab.value = MainTab.VIDEO
+            _youtubeReloadToken.value += 1
+            _statusBanner.value = "Category: ${preset.label}"
+        }
     }
 
     fun setPreferredMaxQuality(quality: VideoQualityCap) {

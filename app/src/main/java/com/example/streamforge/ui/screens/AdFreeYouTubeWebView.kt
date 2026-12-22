@@ -68,7 +68,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.streamforge.auth.ScreenPrivacyGuard
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.model.KIDS_SAFE_KEYWORDS
 import com.example.streamforge.net.AdBlockInterceptor
 import com.example.streamforge.net.SourceDetector
 import com.example.streamforge.ui.components.BackgroundWebView
@@ -243,9 +245,17 @@ private fun buildNouTubeInjectionJs(
         """
         .ytp-unmute,
         .ytp-unmute-inner,
+        .ytp-unmute-icon,
+        .ytp-unmute-text,
         .ytp-muted-autoplay-indicator,
         .ytm-unmute-button,
-        button[aria-label*="Unmute" i],
+        .ytm-player-unmute-button,
+        .player-unmute-button,
+        .unmute-button,
+        button[aria-label*="unmute" i],
+        div[role="button"][aria-label*="unmute" i],
+        [data-tooltip-target-id*="unmute" i],
+        .ytp-volume-panel button.ytp-mute-button[title*="unmute" i],
         ytm-mealbar-promo-renderer,
         ytm-app-upsell-promo,
         ytm-upsell-dialog-renderer,
@@ -286,6 +296,9 @@ private fun buildNouTubeInjectionJs(
           object-fit: contain !important;
           background: #000000 !important;
           z-index: 2147483647 !important;
+        }
+        body.sf-pip-mode.sf-pip-short video {
+          object-fit: cover !important;
         }
         """.trimIndent(),
     )
@@ -433,9 +446,15 @@ private fun buildNouTubeInjectionJs(
     val adSkipFlag = if (prefs.adBlockEnabled) "true" else "false"
     val bgPlayFlag = if (prefs.backgroundPlayEnabled) "true" else "false"
     val disableAutoplayFlag = if (prefs.disableAutoplay) "true" else "false"
+    val autoDownloadRecFlag = if (prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled && !isMusicMode) "true" else "false"
     val qualityKeyQuoted = JSONObject.quote(prefs.preferredMaxQuality.ytQualityKey)
+    val effectiveKeywords = if (prefs.focusMode == AppFocusMode.KIDS) {
+        (prefs.blockedKeywords + KIDS_SAFE_KEYWORDS).distinct()
+    } else {
+        prefs.blockedKeywords
+    }
     val keywordsJson = JSONArray().apply {
-        prefs.blockedKeywords.forEach { put(it.lowercase()) }
+        effectiveKeywords.forEach { put(it.lowercase()) }
     }.toString()
 
     return """
@@ -452,6 +471,7 @@ private fun buildNouTubeInjectionJs(
       window.__sfBlockAds = $adSkipFlag;
       window.__sfBackgroundPlay = $bgPlayFlag;
       window.__sfDisableAutoplay = $disableAutoplayFlag;
+      window.__sfAutoDownloadRecommended = $autoDownloadRecFlag;
       window.__sfBlockedKeywords = $keywordsJson;
       window.__sfMaxQuality = $qualityKeyQuoted;
 
@@ -490,14 +510,27 @@ private fun buildNouTubeInjectionJs(
 
       window.__sfSetPipMode = function(enabled) {
         try {
+          const isShort = location.pathname.indexOf('/shorts') === 0;
           if (enabled) {
             document.documentElement.classList.add('sf-pip-mode');
             document.body.classList.add('sf-pip-mode');
+            if (isShort) document.body.classList.add('sf-pip-short');
+            else document.body.classList.remove('sf-pip-short');
             const v = document.querySelector('video');
-            if (v) v.play().catch(() => {});
+            if (v && v.paused) v.play().catch(() => {});
           } else {
             document.documentElement.classList.remove('sf-pip-mode');
             document.body.classList.remove('sf-pip-mode');
+            document.body.classList.remove('sf-pip-short');
+          }
+        } catch (_) {}
+      };
+
+      window.__sfResumeIfWasPlaying = function() {
+        try {
+          if (window.__sfWasPlayingBeforeFs) {
+            const v = document.querySelector('video');
+            if (v && v.paused) v.play().catch(() => {});
           }
         } catch (_) {}
       };
@@ -514,11 +547,19 @@ private fun buildNouTubeInjectionJs(
 
       function reportPlayingState() {
         try {
+          const path = location.pathname || '';
+          const isWatch = path.indexOf('/watch') === 0;
+          const isShort = path.indexOf('/shorts') === 0;
+          const isWatchOrShort = isWatch || isShort;
           const videos = Array.from(document.querySelectorAll('video'));
-          const anyPlaying = videos.some(v => !v.paused && !v.ended && v.readyState >= 2);
-          if (window.__sfLastPlayingState !== anyPlaying) {
-            window.__sfLastPlayingState = anyPlaying;
-            if (window.AloneTubeBridge && typeof window.AloneTubeBridge.onPlaybackStateChanged === 'function') {
+          const anyPlaying = isWatchOrShort && videos.some(v => !v.paused && !v.ended && v.readyState >= 2);
+          if (anyPlaying) window.__sfWasPlayingBeforeFs = true;
+          const key = anyPlaying + '|' + isWatchOrShort + '|' + isShort;
+          if (window.__sfLastPlayingKey !== key) {
+            window.__sfLastPlayingKey = key;
+            if (window.AloneTubeBridge && typeof window.AloneTubeBridge.onPlaybackContextChanged === 'function') {
+              window.AloneTubeBridge.onPlaybackContextChanged(anyPlaying, isWatchOrShort, isShort);
+            } else if (window.AloneTubeBridge && typeof window.AloneTubeBridge.onPlaybackStateChanged === 'function') {
               window.AloneTubeBridge.onPlaybackStateChanged(anyPlaying);
             }
           }
@@ -528,12 +569,73 @@ private fun buildNouTubeInjectionJs(
       function forceUnmuteIfNotAd(adActive) {
         if (adActive) return;
         try {
-          const unmuteBtn = document.querySelector('.ytp-unmute, .ytm-unmute-button, button[aria-label*="Unmute" i]');
-          if (unmuteBtn) unmuteBtn.click();
-          const video = document.querySelector('video');
-          if (video) {
-            if (video.muted) video.muted = false;
-            if (video.volume === 0) video.volume = 1.0;
+          const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+          if (player) {
+            if (typeof player.isMuted === 'function' && player.isMuted() && typeof player.unMute === 'function') {
+              player.unMute();
+            }
+            if (typeof player.setVolume === 'function' && (typeof player.getVolume !== 'function' || player.getVolume() === 0)) {
+              player.setVolume(100);
+            }
+          }
+          const videos = document.querySelectorAll('video');
+          for (const v of videos) {
+            if (v.hasAttribute('muted')) v.removeAttribute('muted');
+            if (v.defaultMuted) v.defaultMuted = false;
+            if (v.muted) v.muted = false;
+            if (v.volume === 0) v.volume = 1.0;
+          }
+          const unmuteSelectors = '.ytp-unmute, .ytp-unmute-inner, .ytm-unmute-button, .ytm-player-unmute-button, .player-unmute-button, .unmute-button, button[aria-label*="unmute" i], div[role="button"][aria-label*="unmute" i], [data-tooltip-target-id*="unmute" i]';
+          const nodes = document.querySelectorAll(unmuteSelectors);
+          for (const n of nodes) {
+            try {
+              if (!n.dataset.sfUnmuteClicked) {
+                n.dataset.sfUnmuteClicked = '1';
+                n.click();
+              }
+            } catch (_) {}
+            n.style.setProperty('display', 'none', 'important');
+            n.style.setProperty('visibility', 'hidden', 'important');
+            n.style.setProperty('pointer-events', 'none', 'important');
+          }
+          const btns = document.querySelectorAll('button, div[role="button"], span');
+          for (const b of btns) {
+            const label = ((b.getAttribute && b.getAttribute('aria-label')) || '') + ' ' + (b.textContent || '');
+            const norm = label.trim().toLowerCase();
+            if (norm.length <= 32 && (norm.includes('tap to unmute') || norm === 'unmute')) {
+              try {
+                if (!b.dataset.sfUnmuteClicked) {
+                  b.dataset.sfUnmuteClicked = '1';
+                  b.click();
+                }
+              } catch (_) {}
+              b.style.setProperty('display', 'none', 'important');
+              b.style.setProperty('visibility', 'hidden', 'important');
+            }
+          }
+        } catch (_) {}
+      }
+
+      function scanRecommendedLinks() {
+        if (!window.__sfAutoDownloadRecommended) return;
+        try {
+          if (!window.AloneTubeBridge || typeof window.AloneTubeBridge.onRecommendedVideosFound !== 'function') return;
+          const seen = new Set();
+          const currentHref = location.href;
+          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href^="/shorts/"], a[href*="youtube.com/shorts/"]'));
+          const urls = [];
+          for (const a of anchors) {
+            if (urls.length >= 6) break;
+            const raw = a.href || '';
+            if (!raw || raw === currentHref) continue;
+            if (raw.includes('googleadservices') || raw.includes('doubleclick')) continue;
+            const clean = raw.split('#')[0];
+            if (seen.has(clean)) continue;
+            seen.add(clean);
+            urls.push(clean);
+          }
+          if (urls.length > 0) {
+            window.AloneTubeBridge.onRecommendedVideosFound(JSON.stringify(urls));
           }
         } catch (_) {}
       }
@@ -541,16 +643,24 @@ private fun buildNouTubeInjectionJs(
       syncAppChromeMode();
       applyPreferredQuality();
       reportPlayingState();
+      forceUnmuteIfNotAd(false);
 
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
-        document.addEventListener('play', reportPlayingState, true);
+        document.addEventListener('play', () => { reportPlayingState(); forceUnmuteIfNotAd(false); }, true);
         document.addEventListener('playing', () => { reportPlayingState(); forceUnmuteIfNotAd(false); }, true);
         document.addEventListener('pause', reportPlayingState, true);
         document.addEventListener('ended', reportPlayingState, true);
+        document.addEventListener('loadedmetadata', () => forceUnmuteIfNotAd(false), true);
         document.addEventListener('loadeddata', () => forceUnmuteIfNotAd(false), true);
+        document.addEventListener('volumechange', () => {
+          const player = document.querySelector('.html5-video-player');
+          const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+          if (!adActive) forceUnmuteIfNotAd(false);
+        }, true);
 
         let lastSlowTick = 0;
+        let lastRecScan = 0;
         let adWasMuted = false;
         setInterval(() => {
           try {
@@ -596,6 +706,10 @@ private fun buildNouTubeInjectionJs(
                 applyPreferredQuality();
               }
             }
+            if (now - lastRecScan > 4500) {
+              lastRecScan = now;
+              scanRecommendedLinks();
+            }
           } catch (_) {}
         }, 300);
       } else {
@@ -603,6 +717,11 @@ private fun buildNouTubeInjectionJs(
       }
     })();
     """.trimIndent()
+}
+
+private fun normalizeUrlForCompare(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw.substringBefore('#').trimEnd('/')
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -622,7 +741,9 @@ fun AdFreeYouTubeWebView(
     onEnterPip: (() -> Unit)? = null,
     onOpenInAppPlayer: ((String) -> Unit)? = null,
     onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
+    onPlaybackContextChanged: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)? = null,
     onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
+    onRecommendedVideosFound: ((List<String>) -> Unit)? = null,
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -668,6 +789,9 @@ fun AdFreeYouTubeWebView(
             WindowInsetsControllerCompat(act.window, act.window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
         }
+        webViewRef?.postDelayed({
+            webViewRef?.evaluateJavascript("if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
+        }, 120L)
     }
 
     fun applyEarlyShield(view: WebView?, url: String?) {
@@ -732,15 +856,22 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    // External navigation trigger (guarded so initial factory loadUrl is never duplicated)
+    // External navigation trigger — strictly guarded so WebView SPA redirects never cause 2-3x reloads
     LaunchedEffect(targetUrl, reloadToken) {
         val wv = webViewRef ?: return@LaunchedEffect
         val isNewReload = reloadToken != lastReloadToken
-        val isNewExternalUrl = targetUrl != lastRequestedUrl
+        val targetNorm = normalizeUrlForCompare(targetUrl)
+        val lastNorm = normalizeUrlForCompare(lastRequestedUrl)
+        val wvNorm = normalizeUrlForCompare(wv.url)
+        val isNewExternalUrl = targetNorm.isNotEmpty() && targetNorm != lastNorm && targetNorm != wvNorm
         if ((isNewReload || isNewExternalUrl) && targetUrl.isNotBlank() && SourceDetector.isSafeWebUrl(targetUrl)) {
             lastReloadToken = reloadToken
             lastRequestedUrl = targetUrl
-            wv.loadUrl(targetUrl)
+            if (isNewReload && targetNorm == wvNorm) {
+                wv.reload()
+            } else {
+                wv.loadUrl(targetUrl)
+            }
         }
     }
 
@@ -829,6 +960,31 @@ fun AdFreeYouTubeWebView(
                                     onPlaybackStateChanged?.invoke(playing)
                                 }
                             }
+
+                            @JavascriptInterface
+                            fun onPlaybackContextChanged(playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) {
+                                post {
+                                    isVideoPlaying = playing
+                                    onPlaybackStateChanged?.invoke(playing)
+                                    onPlaybackContextChanged?.invoke(playing, isWatchOrShort, isShort)
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onRecommendedVideosFound(jsonArray: String) {
+                                val parsed = runCatching {
+                                    val arr = JSONArray(jsonArray)
+                                    buildList {
+                                        for (i in 0 until arr.length()) {
+                                            val u = arr.optString(i).trim()
+                                            if (SourceDetector.isSafeWebUrl(u)) add(u)
+                                        }
+                                    }
+                                }.getOrDefault(emptyList())
+                                if (parsed.isNotEmpty()) {
+                                    post { onRecommendedVideosFound?.invoke(parsed) }
+                                }
+                            }
                         },
                         "AloneTubeBridge",
                     )
@@ -899,6 +1055,7 @@ fun AdFreeYouTubeWebView(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             if (url != null) {
+                                lastRequestedUrl = url
                                 currentUrl = url
                                 onUrlChanged(url)
                             }
@@ -909,6 +1066,7 @@ fun AdFreeYouTubeWebView(
                         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                             super.doUpdateVisitedHistory(view, url, isReload)
                             if (url != null) {
+                                lastRequestedUrl = url
                                 currentUrl = url
                                 onUrlChanged(url)
                                 if (!isReload) {
@@ -921,6 +1079,7 @@ fun AdFreeYouTubeWebView(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (url != null) {
+                                lastRequestedUrl = url
                                 currentUrl = url
                                 onUrlChanged(url)
                                 notifyVideoUrlIfWatch(url)

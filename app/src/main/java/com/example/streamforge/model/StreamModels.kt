@@ -308,6 +308,69 @@ enum class DownloadQuality(val label: String, val maxHeight: Int, val audioOnly:
     UHD4K("4K", 2160),
 }
 
+enum class AppFocusMode(val label: String, val description: String) {
+    STANDARD("Standard", "Full AloneTube experience with all categories"),
+    KIDS("Kids Mode", "Safe kid-friendly categories, no Shorts or comments"),
+    STUDY("Study Mode", "Distraction-free lectures, coding & no home feed"),
+}
+
+data class CategoryPreset(
+    val id: String,
+    val label: String,
+    val url: String,
+)
+
+val STANDARD_CATEGORIES: List<CategoryPreset> = listOf(
+    CategoryPreset("all", "All", "https://m.youtube.com"),
+    CategoryPreset("music", "Music", "https://m.youtube.com/results?search_query=trending+music"),
+    CategoryPreset("gaming", "Gaming", "https://m.youtube.com/results?search_query=gaming"),
+    CategoryPreset("news", "News", "https://m.youtube.com/results?search_query=world+news+live"),
+    CategoryPreset("live", "Live", "https://m.youtube.com/results?search_query=live+streams&sp=EgJAAQ%253D%253D"),
+    CategoryPreset("sports", "Sports", "https://m.youtube.com/results?search_query=sports+highlights"),
+    CategoryPreset("podcasts", "Podcasts", "https://m.youtube.com/results?search_query=podcasts"),
+    CategoryPreset("learning", "Learning", "https://m.youtube.com/results?search_query=educational+videos"),
+    CategoryPreset("science", "Science & Tech", "https://m.youtube.com/results?search_query=science+and+technology"),
+    CategoryPreset("movies", "Movies", "https://m.youtube.com/results?search_query=full+movies+free"),
+    CategoryPreset("coding", "Coding", "https://m.youtube.com/results?search_query=programming+tutorials"),
+    CategoryPreset("cooking", "Cooking", "https://m.youtube.com/results?search_query=cooking+recipes"),
+    CategoryPreset("fitness", "Fitness", "https://m.youtube.com/results?search_query=home+workout+fitness"),
+    CategoryPreset("docs", "Documentaries", "https://m.youtube.com/results?search_query=documentary+full"),
+    CategoryPreset("history", "History", "https://m.youtube.com/results?search_query=history+documentary"),
+    CategoryPreset("shorts", "Shorts", "https://m.youtube.com/shorts"),
+)
+
+val KIDS_CATEGORIES: List<CategoryPreset> = listOf(
+    CategoryPreset("kids_home", "Kids Home", "https://m.youtube.com/results?search_query=kids+cartoons+safe+episodes"),
+    CategoryPreset("cartoons", "Cartoons", "https://m.youtube.com/results?search_query=family+friendly+cartoons+for+kids"),
+    CategoryPreset("rhymes", "Rhymes", "https://m.youtube.com/results?search_query=nursery+rhymes+songs+for+kids"),
+    CategoryPreset("kids_science", "Kids Science", "https://m.youtube.com/results?search_query=science+experiments+for+kids"),
+    CategoryPreset("stories", "Bedtime Stories", "https://m.youtube.com/results?search_query=bedtime+stories+for+kids"),
+    CategoryPreset("crafts", "Art & Crafts", "https://m.youtube.com/results?search_query=easy+kids+drawing+and+crafts"),
+    CategoryPreset("math_games", "ABCs & Math", "https://m.youtube.com/results?search_query=learn+abc+and+math+for+kids"),
+    CategoryPreset("animals", "Animals", "https://m.youtube.com/results?search_query=amazing+animals+for+kids"),
+)
+
+val STUDY_CATEGORIES: List<CategoryPreset> = listOf(
+    CategoryPreset("lectures", "Lectures", "https://m.youtube.com/results?search_query=university+lecture+full+course"),
+    CategoryPreset("study_coding", "Coding", "https://m.youtube.com/results?search_query=computer+science+tutorial"),
+    CategoryPreset("math", "Math", "https://m.youtube.com/results?search_query=mathematics+explained+lecture"),
+    CategoryPreset("study_science", "Physics & Chem", "https://m.youtube.com/results?search_query=physics+chemistry+course"),
+    CategoryPreset("study_history", "History", "https://m.youtube.com/results?search_query=world+history+crash+course"),
+    CategoryPreset("languages", "Languages", "https://m.youtube.com/results?search_query=learn+english+language+lesson"),
+    CategoryPreset("exam_prep", "Exam Prep", "https://m.youtube.com/results?search_query=study+with+me+exam+prep"),
+    CategoryPreset("pomodoro", "Focus Music", "https://m.youtube.com/results?search_query=lofi+study+focus+music+no+lyrics"),
+)
+
+val KIDS_SAFE_KEYWORDS: List<String> = listOf(
+    "horror", "scary", "murder", "prank gone wrong", "blood", "18+", "nsfw", "shooting", "violent", "drunk",
+)
+
+fun categoriesForMode(mode: AppFocusMode): List<CategoryPreset> = when (mode) {
+    AppFocusMode.KIDS -> KIDS_CATEGORIES
+    AppFocusMode.STUDY -> STUDY_CATEGORIES
+    AppFocusMode.STANDARD -> STANDARD_CATEGORIES
+}
+
 data class AppPreferences(
     val darkTheme: Boolean = true,
     // Content & Ad Shield
@@ -339,6 +402,9 @@ data class AppPreferences(
     val preferredMaxQuality: VideoQualityCap = VideoQualityCap.UHD8K,
     val desktopSite: Boolean = false,
     val textZoomPercent: Int = 100,
+    // Focus Mode & Categories
+    val focusMode: AppFocusMode = AppFocusMode.STANDARD,
+    val selectedCategory: String = "all",
     // Toolbar & Styling
     val toolbarPosition: ToolbarPosition = ToolbarPosition.BOTTOM,
     val toolbarButtons: List<ToolbarAction> = DEFAULT_TOOLBAR_BUTTONS,

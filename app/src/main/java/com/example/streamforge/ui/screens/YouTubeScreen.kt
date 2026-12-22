@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -31,6 +32,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,10 +50,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.model.CategoryPreset
 import com.example.streamforge.model.UiResult
 import com.example.streamforge.model.VideoFormat
 import com.example.streamforge.model.VideoInfo
+import com.example.streamforge.model.categoriesForMode
 import com.example.streamforge.net.AdBlockInterceptor
 import com.example.streamforge.ui.YouTubeMode
 import com.example.streamforge.ui.components.EmptyStateCard
@@ -81,33 +86,91 @@ fun YouTubeScreen(
     onEnterPip: (() -> Unit)? = null,
     onOpenInAppPlayer: ((String) -> Unit)? = null,
     onPlaybackStateChanged: ((Boolean) -> Unit)? = null,
+    onPlaybackContextChanged: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)? = null,
     onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
+    onRecommendedVideosFound: ((List<String>) -> Unit)? = null,
+    onSetFocusMode: ((AppFocusMode) -> Unit)? = null,
+    onSelectCategory: ((CategoryPreset) -> Unit)? = null,
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    // Keep the Ad-Free WebView mounted cleanly at full bleed so switching to InnerTube API never loses your YouTube session!
-    Box(
+    val isWatchOrShorts = webUrl.contains("/watch?v=") || webUrl.contains("/shorts/")
+    val showModeCategoryBar = !isInPip && mode == YouTubeMode.AD_FREE_WEB && !isWatchOrShorts &&
+        onSetFocusMode != null && onSelectCategory != null
+    val categories = categoriesForMode(preferences.focusMode)
+
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        AdFreeYouTubeWebView(
-            targetUrl = webUrl,
-            preferences = preferences,
-            adBlockInterceptor = adBlockInterceptor,
-            reloadToken = reloadToken,
-            commandEvent = commandEvent,
-            onAdBlocked = onAdBlocked,
-            onUrlChanged = onWebUrlChange,
-            onOpenCustomDownload = onOpenCustomDownload,
-            onSaveCookies = onSaveCookies,
-            onEnterPip = onEnterPip,
-            onOpenInAppPlayer = onOpenInAppPlayer,
-            onPlaybackStateChanged = onPlaybackStateChanged,
-            onVideoOpenedForAutoDownload = onVideoOpenedForAutoDownload,
-            isInPip = isInPip,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (showModeCategoryBar) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                contentPadding = PaddingValues(start = 10.dp, end = 98.dp, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(AppFocusMode.entries, key = { it.name }) { fMode ->
+                    FilterChip(
+                        selected = preferences.focusMode == fMode,
+                        onClick = { onSetFocusMode?.invoke(fMode) },
+                        label = {
+                            Text(
+                                text = when (fMode) {
+                                    AppFocusMode.STANDARD -> "All"
+                                    AppFocusMode.KIDS -> "Kids"
+                                    AppFocusMode.STUDY -> "Study"
+                                },
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier.testTag("focus_mode_${fMode.name.lowercase()}"),
+                    )
+                }
+                items(categories, key = { it.id }) { cat ->
+                    AssistChip(
+                        onClick = { onSelectCategory?.invoke(cat) },
+                        label = {
+                            Text(
+                                text = if (preferences.selectedCategory == cat.id) "● ${cat.label}" else cat.label,
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier.testTag("yt_category_${cat.id}"),
+                    )
+                }
+            }
+        }
+
+        // Keep the Ad-Free WebView mounted cleanly at full bleed so switching to InnerTube API never loses your YouTube session!
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            AdFreeYouTubeWebView(
+                targetUrl = webUrl,
+                preferences = preferences,
+                adBlockInterceptor = adBlockInterceptor,
+                reloadToken = reloadToken,
+                commandEvent = commandEvent,
+                onAdBlocked = onAdBlocked,
+                onUrlChanged = onWebUrlChange,
+                onOpenCustomDownload = onOpenCustomDownload,
+                onSaveCookies = onSaveCookies,
+                onEnterPip = onEnterPip,
+                onOpenInAppPlayer = onOpenInAppPlayer,
+                onPlaybackStateChanged = onPlaybackStateChanged,
+                onPlaybackContextChanged = onPlaybackContextChanged,
+                onVideoOpenedForAutoDownload = onVideoOpenedForAutoDownload,
+                onRecommendedVideosFound = onRecommendedVideosFound,
+                isInPip = isInPip,
+                modifier = Modifier.fillMaxSize(),
+            )
 
         if (mode == YouTubeMode.INNERTUBE) {
             Column(
@@ -353,6 +416,7 @@ fun YouTubeScreen(
                 }
             }
         }
+    }
     }
 }
 

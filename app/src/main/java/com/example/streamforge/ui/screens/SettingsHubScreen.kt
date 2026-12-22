@@ -103,14 +103,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.AuthAccount
+import com.example.streamforge.model.CategoryPreset
 import com.example.streamforge.model.CustomDownloadSite
 import com.example.streamforge.model.DownloadQuality
 import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.VideoQualityCap
+import com.example.streamforge.model.categoriesForMode
 import com.example.streamforge.ui.HubSubTab
 
 private enum class SettingsPage(val title: String) {
@@ -189,6 +192,8 @@ fun SettingsHubScreen(
     deviceTotalBytes: Long,
     onClearAutoSavedDownloads: () -> Unit,
     onClearAllDownloads: () -> Unit,
+    onSetFocusMode: (AppFocusMode) -> Unit,
+    onSelectCategory: (CategoryPreset) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -285,6 +290,8 @@ fun SettingsHubScreen(
                 deviceTotalBytes = deviceTotalBytes,
                 onClearAutoSavedDownloads = onClearAutoSavedDownloads,
                 onClearAllDownloads = onClearAllDownloads,
+                onSetFocusMode = onSetFocusMode,
+                onSelectCategory = onSelectCategory,
                 onSetPreferredMaxQuality = onSetPreferredMaxQuality,
                 onToggleDesktopSite = onToggleDesktopSite,
                 onSetTextZoom = onSetTextZoom,
@@ -497,6 +504,8 @@ private fun PreferencesSubPage(
     deviceTotalBytes: Long,
     onClearAutoSavedDownloads: () -> Unit,
     onClearAllDownloads: () -> Unit,
+    onSetFocusMode: (AppFocusMode) -> Unit,
+    onSelectCategory: (CategoryPreset) -> Unit,
     onSetPreferredMaxQuality: (VideoQualityCap) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onSetTextZoom: (Int) -> Unit,
@@ -509,6 +518,47 @@ private fun PreferencesSubPage(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        item {
+            SettingsGroup(label = "FOCUS MODE & CATEGORIES") {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        AppFocusMode.entries.forEachIndexed { idx, fMode ->
+                            SegmentedButton(
+                                selected = prefs.focusMode == fMode,
+                                onClick = { onSetFocusMode(fMode) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, AppFocusMode.entries.size),
+                            ) {
+                                Text(
+                                    text = when (fMode) {
+                                        AppFocusMode.STANDARD -> "Standard"
+                                        AppFocusMode.KIDS -> "Kids"
+                                        AppFocusMode.STUDY -> "Study"
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = prefs.focusMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        categoriesForMode(prefs.focusMode).forEach { cat ->
+                            AssistChip(
+                                onClick = { onSelectCategory(cat) },
+                                label = { Text(if (prefs.selectedCategory == cat.id) "✓ ${cat.label}" else cat.label) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SettingsGroup(label = "DISTRACTION-FREE") {
                 SettingsSwitchRow(Icons.Filled.WebAssetOff, "Hide shorts in timeline", null, prefs.blockShortsEnabled, onToggleBlockShorts)
