@@ -95,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -146,6 +147,19 @@ class MainActivity : ComponentActivity() {
     private var isInPip by mutableStateOf(false)
     private var pipReceiverRegistered = false
     private var immersivePlaybackActive = false
+    private val pendingPipRunnables = mutableListOf<Runnable>()
+
+    private fun schedulePipRunnable(delayMs: Long, block: () -> Unit) {
+        val r = Runnable { block() }
+        pendingPipRunnables.add(r)
+        window?.decorView?.postDelayed(r, delayMs)
+    }
+
+    private fun cancelPendingPipResumes() {
+        val decor = window?.decorView
+        pendingPipRunnables.forEach { decor?.removeCallbacks(it) }
+        pendingPipRunnables.clear()
+    }
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -158,6 +172,7 @@ class MainActivity : ComponentActivity() {
             }
             when (intent?.action) {
                 ACTION_PIP_TOGGLE_PLAY -> {
+                    cancelPendingPipResumes()
                     dispatch(WebCommandType.TOGGLE_PLAY_PAUSE)
                     window?.decorView?.postDelayed({ syncPipParams() }, 200L)
                     window?.decorView?.postDelayed({ syncPipParams() }, 500L)
@@ -219,6 +234,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingPipResumes()
         ActiveWebViewController.setDirectPlaybackListener(null)
         if (pipReceiverRegistered) {
             runCatching { unregisterReceiver(pipActionReceiver) }
@@ -310,27 +326,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncImmersiveBars() {
-        val prefs = viewModel.preferences.value
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val tab = viewModel.selectedTab.value
         val playing = viewModel.isMediaPlaying.value
         val onWatchOrShort = viewModel.isWatchOrShortsPage.value
-        val shouldHide = !isInPip && playing && onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
-        if (shouldHide != immersivePlaybackActive) {
-            immersivePlaybackActive = shouldHide
-            if (shouldHide) {
-                hideSystemBarsForImmersive(window)
-            } else {
-                showSystemBarsAfterImmersive(window)
-            }
-        } else if (shouldHide && prefs.pipEnabled) {
+        val shouldHide = isLandscape && !isInPip && playing && onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+        immersivePlaybackActive = shouldHide
+        if (shouldHide) {
             hideSystemBarsForImmersive(window)
+        } else {
+            showSystemBarsAfterImmersive(window)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncImmersiveBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isInPip) {
+            cancelPendingPipResumes()
+            val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
+            ActiveWebViewController.clearTransitionGuard(isMusic)
+            syncImmersiveBars()
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && immersivePlaybackActive && !isInPip) {
-            hideSystemBarsForImmersive(window)
+        if (hasFocus) {
+            syncImmersiveBars()
         }
     }
 
@@ -339,11 +366,12 @@ class MainActivity : ComponentActivity() {
         val prefs = viewModel.preferences.value
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || canEnterPipNow() || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            ActiveWebViewController.protectTransition(isMusic, 5000L)
-            listOf(100L, 320L, 700L, 1200L).forEach { delayMs ->
-                window?.decorView?.postDelayed({
+            cancelPendingPipResumes()
+            ActiveWebViewController.protectTransition(isMusic, 2500L)
+            listOf(120L, 380L, 800L).forEach { delayMs ->
+                schedulePipRunnable(delayMs) {
                     ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
-                }, delayMs)
+                }
             }
         }
     }
@@ -353,11 +381,10 @@ class MainActivity : ComponentActivity() {
         val prefs = viewModel.preferences.value
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            ActiveWebViewController.protectTransition(isMusic, 4000L)
-            ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
-            window?.decorView?.postDelayed({
+            ActiveWebViewController.protectTransition(isMusic, 2500L)
+            schedulePipRunnable(250L) {
                 ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
-            }, 350L)
+            }
         }
     }
 
@@ -365,7 +392,7 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (canEnterPipNow() || (viewModel.preferences.value.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            ActiveWebViewController.protectTransition(isMusic, 5000L)
+            ActiveWebViewController.protectTransition(isMusic, 2500L)
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPip && canEnterPipNow()) {
             enterAppPip()
@@ -379,17 +406,17 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
+        cancelPendingPipResumes()
         ActiveWebViewController.setPipActive(isMusic, isInPictureInPictureMode)
         syncImmersiveBars()
         if (isInPictureInPictureMode) {
-            ActiveWebViewController.protectTransition(isMusic, 5000L)
+            ActiveWebViewController.protectTransition(isMusic, 2500L)
             syncPipParams()
-            listOf(160L, 450L, 900L, 1500L).forEach { delayMs ->
-                window?.decorView?.postDelayed({
-                    ActiveWebViewController.setPipActive(isMusic, true)
+            listOf(180L, 520L, 1000L).forEach { delayMs ->
+                schedulePipRunnable(delayMs) {
                     ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
                     syncPipParams()
-                }, delayMs)
+                }
             }
         }
     }
@@ -506,13 +533,14 @@ private fun StreamForgeRoot(
         }
     }
 
-    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort, isInPip) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort, isInPip, isLandscape) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
         onSyncPip()
         (context as? MainActivity)?.let { act ->
-            val shouldHide = !isInPip && isMediaPlaying && isWatchOrShortsPage &&
+            val shouldHide = isLandscape && !isInPip && isMediaPlaying && isWatchOrShortsPage &&
                 (selectedTab == MainTab.VIDEO || selectedTab == MainTab.MUSIC)
             if (shouldHide) {
                 hideSystemBarsForImmersive(act.window)

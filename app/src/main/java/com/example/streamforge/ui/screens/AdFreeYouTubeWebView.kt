@@ -3,6 +3,7 @@ package com.example.streamforge.ui.screens
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -129,12 +131,22 @@ object ActiveWebViewController {
         }
     }
 
-    fun protectTransition(isMusicTab: Boolean, durationMs: Long = 4500L) {
+    fun protectTransition(isMusicTab: Boolean, durationMs: Long = 2500L) {
         val wv = target(isMusicTab) ?: return
         wv.post {
             wv.resumeTimers()
             wv.evaluateJavascript(
-                "window.__sfBackgroundTransitionUntil = Date.now() + $durationMs; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
+                "if (!window.__sfUserPaused) { window.__sfBackgroundTransitionUntil = Date.now() + $durationMs; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying(); }",
+                null,
+            )
+        }
+    }
+
+    fun clearTransitionGuard(isMusicTab: Boolean) {
+        val wv = target(isMusicTab) ?: return
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__sfBackgroundTransitionUntil = 0;",
                 null,
             )
         }
@@ -348,19 +360,18 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
         // Guard HTMLMediaElement.prototype.pause against unsolicited minimize/PiP/focus pauses
         try {
           const origMediaPause = HTMLMediaElement.prototype.pause;
+          window.__sfOrigMediaPause = origMediaPause;
           HTMLMediaElement.prototype.pause = function() {
             if (this && this.tagName === 'VIDEO' && !this.ended) {
               const now = Date.now();
               const explicitlyAllowed = now < (window.__sfAllowPauseUntil || 0);
-              const recentUserTap = !window.__sfInPipMode &&
-                now >= (window.__sfBackgroundTransitionUntil || 0) &&
-                (now - (window.__sfLastUserTapAt || 0) < 1200);
+              const recentUserTap = !window.__sfInPipMode && (now - (window.__sfLastUserTapAt || 0) < 2000);
               const shouldProtect = window.__sfInPipMode ||
                 (window.__sfBackgroundPlay && now < (window.__sfBackgroundTransitionUntil || 0));
               if (shouldProtect && !explicitlyAllowed && !recentUserTap && !window.__sfUserPaused) {
                 return;
               }
-              if (recentUserTap && !shouldProtect) {
+              if (recentUserTap) {
                 window.__sfUserPaused = true;
               }
             }
@@ -716,21 +727,24 @@ private fun buildNouTubeInjectionJs(
 
       window.__sfSetPipMode = function(enabled) {
         try {
+          const wasInPip = !!window.__sfInPipMode;
           window.__sfInPipMode = !!enabled;
           const isShort = location.pathname.indexOf('/shorts') === 0;
           if (enabled) {
-            window.__sfBackgroundTransitionUntil = Date.now() + 3000;
-            if (window.__sfWasPlayingBeforeFs) {
-              window.__sfUserPaused = false;
+            if (!wasInPip && !window.__sfUserPaused) {
+              window.__sfBackgroundTransitionUntil = Date.now() + 2500;
             }
             document.documentElement.classList.add('sf-pip-mode');
             document.body.classList.add('sf-pip-mode');
             if (isShort) document.body.classList.add('sf-pip-short');
             else document.body.classList.remove('sf-pip-short');
-            [0, 120, 320, 600, 1000, 1600].forEach(ms => {
-              setTimeout(() => { window.__sfEnsurePlaying(false); }, ms);
-            });
+            if (!window.__sfUserPaused) {
+              [0, 140, 360, 700, 1200].forEach(ms => {
+                setTimeout(() => { window.__sfEnsurePlaying(false); }, ms);
+              });
+            }
           } else {
+            window.__sfBackgroundTransitionUntil = 0;
             document.documentElement.classList.remove('sf-pip-mode');
             document.body.classList.remove('sf-pip-mode');
             document.body.classList.remove('sf-pip-short');
@@ -750,6 +764,7 @@ private fun buildNouTubeInjectionJs(
       function getActiveVideo() {
         const videos = Array.from(document.querySelectorAll('video'));
         return videos.find(v => !v.paused && !v.ended && v.readyState >= 2)
+          || (window.__sfLastActiveVideo && window.__sfLastActiveVideo.isConnected ? window.__sfLastActiveVideo : null)
           || videos.find(v => v.offsetParent !== null && v.readyState >= 1)
           || videos[0]
           || null;
@@ -759,19 +774,36 @@ private fun buildNouTubeInjectionJs(
         try {
           const v = getActiveVideo();
           if (!v) return;
+          const path = location.pathname || '';
+          const isWatch = path.indexOf('/watch') === 0;
+          const isShort = path.indexOf('/shorts') === 0;
+          const isWatchOrShort = isWatch || isShort;
+          let nowPlaying = false;
           if (v.paused || v.ended) {
             window.__sfUserPaused = false;
             window.__sfAllowPauseUntil = 0;
+            window.__sfLastActiveVideo = v;
             v.muted = false;
             if (v.volume === 0) v.volume = 1;
             v.play().catch(() => {});
+            nowPlaying = true;
           } else {
             window.__sfUserPaused = true;
-            window.__sfAllowPauseUntil = Date.now() + 900;
-            v.pause();
+            window.__sfAllowPauseUntil = Date.now() + 1200;
+            window.__sfBackgroundTransitionUntil = 0;
+            window.__sfLastActiveVideo = v;
+            if (typeof window.__sfOrigMediaPause === 'function') {
+              window.__sfOrigMediaPause.call(v);
+            } else {
+              v.pause();
+            }
+            nowPlaying = false;
           }
-          setTimeout(reportPlayingState, 80);
-          setTimeout(reportPlayingState, 260);
+          window.__sfLastPlayingKey = nowPlaying + '|' + isWatchOrShort + '|' + isShort;
+          if (window.AloneTubeBridge && typeof window.AloneTubeBridge.onPlaybackContextChanged === 'function') {
+            window.AloneTubeBridge.onPlaybackContextChanged(nowPlaying, isWatchOrShort, isShort);
+          }
+          setTimeout(reportPlayingState, 160);
         } catch (_) {}
       };
 
@@ -950,20 +982,31 @@ private fun buildNouTubeInjectionJs(
 
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
-        document.addEventListener('play', () => {
+        document.addEventListener('play', (e) => {
           window.__sfUserPaused = false;
+          if (e && e.target && e.target.tagName === 'VIDEO') {
+            window.__sfLastActiveVideo = e.target;
+          }
           reportPlayingState();
           forceUnmuteIfNotAd(false);
         }, true);
-        document.addEventListener('playing', () => {
+        document.addEventListener('playing', (e) => {
           window.__sfUserPaused = false;
+          if (e && e.target && e.target.tagName === 'VIDEO') {
+            window.__sfLastActiveVideo = e.target;
+          }
           reportPlayingState();
           forceUnmuteIfNotAd(false);
         }, true);
         document.addEventListener('pause', (e) => {
           try {
             const target = e && e.target;
-            const guardActive = (window.__sfInPipMode || Date.now() < (window.__sfBackgroundTransitionUntil || 0)) && !window.__sfUserPaused;
+            const now = Date.now();
+            const recentUserTap = !window.__sfInPipMode && (now - (window.__sfLastUserTapAt || 0) < 2000);
+            if (recentUserTap) {
+              window.__sfUserPaused = true;
+            }
+            const guardActive = (window.__sfInPipMode || now < (window.__sfBackgroundTransitionUntil || 0)) && !window.__sfUserPaused && now >= (window.__sfAllowPauseUntil || 0);
             if (guardActive && target && target.tagName === 'VIDEO' && !target.ended && window.__sfWasPlayingBeforeFs) {
               [60, 220, 520].forEach(ms => {
                 setTimeout(() => {
@@ -1448,8 +1491,14 @@ fun AdFreeYouTubeWebView(
                             customFullscreenCallback = callback
                             activity?.let { act ->
                                 previousOrientation = act.requestedOrientation
-                                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                hideSystemBarsForImmersive(act.window)
+                                if (!activeUrl.contains("/shorts/")) {
+                                    act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                }
+                                if (act.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                                    hideSystemBarsForImmersive(act.window)
+                                } else {
+                                    showSystemBarsAfterImmersive(act.window)
+                                }
                             }
                         }
 
@@ -1612,25 +1661,32 @@ fun AdFreeYouTubeWebView(
                 }
             }
 
-            // Apply sticky immersive mode directly to the Dialog's own Window so status bar
-            // (time, battery, signal) and navigation buttons stay completely hidden!
+            // Hide status bar (time, battery, signal) and nav buttons ONLY in landscape fullscreen;
+            // in portrait, keep mobile bars visible!
             val dialogHostView = LocalView.current
-            DisposableEffect(dialogHostView, activity) {
+            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            DisposableEffect(dialogHostView, activity, isLandscape) {
                 val dialogWindow = (dialogHostView.parent as? DialogWindowProvider)?.window
-                val applyImmersive = {
-                    dialogWindow?.let(::hideSystemBarsForImmersive)
-                    activity?.window?.let(::hideSystemBarsForImmersive)
+                val applyBars = {
+                    if (isLandscape) {
+                        dialogWindow?.let(::hideSystemBarsForImmersive)
+                        activity?.window?.let(::hideSystemBarsForImmersive)
+                    } else {
+                        dialogWindow?.let(::showSystemBarsAfterImmersive)
+                        activity?.window?.let(::showSystemBarsAfterImmersive)
+                    }
                 }
-                applyImmersive()
-                dialogHostView.post { applyImmersive() }
+                applyBars()
+                dialogHostView.post { applyBars() }
                 val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-                    if (hasFocus) applyImmersive()
+                    if (hasFocus) applyBars()
                 }
                 dialogHostView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
                 onDispose {
                     runCatching {
                         dialogHostView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
                     }
+                    dialogWindow?.let(::showSystemBarsAfterImmersive)
                 }
             }
 
