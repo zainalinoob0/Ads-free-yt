@@ -141,6 +141,9 @@ data class DownloadItem(
     val qualityLabel: String = "",
     val sourceUrl: String = "",
     val userAgent: String? = null,
+    val audioUrl: String? = null,
+    val audioUserAgent: String? = null,
+    val fallbackMuxedUrl: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -391,7 +394,9 @@ data class AppPreferences(
     // Playback & Display
     val disableAutoplay: Boolean = true,
     val backgroundPlayEnabled: Boolean = true,
+    val useExternalPlayer: Boolean = true,
     val pipEnabled: Boolean = true,
+    val pipSeekSeconds: Int = 10,
     val offlineModeEnabled: Boolean = false,
     val autoOfflineDownloadEnabled: Boolean = false,
     val autoDownloadQuality: DownloadQuality = DownloadQuality.HD720,

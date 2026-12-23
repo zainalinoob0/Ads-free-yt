@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -49,6 +51,7 @@ class DownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val httpSemaphore = Semaphore(3)
 
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
@@ -71,6 +74,9 @@ class DownloadManager(
         qualityLabel: String = "",
         sourceUrl: String = "",
         userAgent: String? = null,
+        audioUrl: String? = null,
+        audioUserAgent: String? = null,
+        fallbackMuxedUrl: String? = null,
     ): DownloadItem? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -105,6 +111,9 @@ class DownloadManager(
             qualityLabel = qualityLabel,
             sourceUrl = sourceUrl.ifBlank { trimmed },
             userAgent = effectiveUa,
+            audioUrl = audioUrl?.takeIf { it.isNotBlank() },
+            audioUserAgent = audioUserAgent?.takeIf { it.isNotBlank() },
+            fallbackMuxedUrl = fallbackMuxedUrl?.takeIf { it.isNotBlank() },
         )
 
         _downloads.update { listOf(item) + it }
@@ -159,6 +168,7 @@ class DownloadManager(
         val item = _downloads.value.firstOrNull { it.id == id }
         if (item != null) {
             partFileFor(item).delete()
+            audioPartFileFor(item).delete()
             metaFileFor(item).delete()
             if (item.localPath.isNotBlank()) File(item.localPath).delete()
         }
@@ -172,7 +182,11 @@ class DownloadManager(
         return _downloads.value.any {
             it.status != DownloadStatus.FAILED &&
                 it.status != DownloadStatus.CANCELED &&
-                (it.url.contains(token, ignoreCase = true) || it.title.contains(token, ignoreCase = true))
+                (
+                    it.url.contains(token, ignoreCase = true) ||
+                        it.title.contains(token, ignoreCase = true) ||
+                        it.sourceUrl.contains(token, ignoreCase = true)
+                    )
         }
     }
 
@@ -256,117 +270,78 @@ class DownloadManager(
     private fun startHttpDownload(initialItem: DownloadItem) {
         activeJobs[initialItem.id]?.cancel()
         val job = scope.launch {
-            val partFile = partFileFor(initialItem)
-            val existingOffset = if (partFile.exists()) partFile.length() else 0L
+            httpSemaphore.withPermit {
+                val partFile = partFileFor(initialItem)
+                val audioPartFile = audioPartFileFor(initialItem)
+                val finalFile = File(initialItem.localPath)
+                val needsMux = !initialItem.audioUrl.isNullOrBlank() &&
+                    SourceDetector.isSafeWebUrl(initialItem.audioUrl)
 
-            updateItem(initialItem.id) {
-                it.copy(
-                    status = DownloadStatus.DOWNLOADING,
-                    downloadedBytes = existingOffset,
-                    errorMessage = null,
-                )
-            }
-
-            runCatching {
-                val isGoogleVideo = initialItem.url.contains("googlevideo.com", ignoreCase = true)
-                val uaCandidates = buildList {
-                    initialItem.userAgent?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    if (isGoogleVideo) {
-                        addAll(com.example.streamforge.net.InnerTube.fallbackUserAgents)
-                    } else {
-                        add("AloneTube/1.0 (Android)")
-                    }
-                }.distinct()
-
-                var activeRes: okhttp3.Response? = null
-                var lastErr = "Download failed"
-                for (ua in uaCandidates) {
-                    val reqBuilder = Request.Builder()
-                        .url(initialItem.url)
-                        .header("User-Agent", ua)
-                        .header("Accept", "*/*")
-                    if (existingOffset > 0L) {
-                        reqBuilder.header("Range", "bytes=$existingOffset-")
-                        initialItem.etag?.let { reqBuilder.header("If-Range", it) }
-                    }
-                    val res = httpClient.newCall(reqBuilder.build()).execute()
-                    if (res.isSuccessful || res.code == 206) {
-                        activeRes = res
-                        break
-                    } else {
-                        lastErr = "HTTP ${res.code} ${res.message}"
-                        val code = res.code
-                        res.close()
-                        if (code != 403 && code != 416) {
-                            error(lastErr)
-                        }
-                    }
+                updateItem(initialItem.id) {
+                    it.copy(
+                        status = DownloadStatus.DOWNLOADING,
+                        downloadedBytes = if (partFile.exists()) partFile.length() else 0L,
+                        errorMessage = null,
+                    )
                 }
 
-                val res = activeRes ?: error(lastErr)
-                res.use {
-                    val body = res.body ?: error("Empty response body")
-                    val isPartial = res.code == 206
-                    val etag = res.header("ETag") ?: initialItem.etag
-                    val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
+                runCatching {
+                    val videoResult = downloadUrlToFile(
+                        itemId = initialItem.id,
+                        url = initialItem.url,
+                        preferredUa = initialItem.userAgent,
+                        etag = initialItem.etag,
+                        outFile = partFile,
+                        reportProgress = true,
+                    )
 
-                    val totalBytes = if (isPartial) {
-                        res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                            ?: (existingOffset + body.contentLength())
-                    } else {
-                        body.contentLength()
-                    }
-
-                    val append = isPartial && existingOffset > 0L
-                    var downloaded = if (append) existingOffset else 0L
-                    var lastReport = System.currentTimeMillis()
-                    var bytesSinceReport = 0L
-
-                    updateItem(initialItem.id) {
-                        it.copy(
-                            totalBytes = totalBytes,
-                            downloadedBytes = downloaded,
-                            etag = etag,
-                            supportsResume = acceptRanges,
-                        )
-                    }
-
-                    FileOutputStream(partFile, append).use { fos ->
-                        body.byteStream().use { input ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                fos.write(buf, 0, read)
-                                downloaded += read
-                                bytesSinceReport += read
-
-                                val now = System.currentTimeMillis()
-                                if (now - lastReport >= 400L) {
-                                    val elapsedSec = ((now - lastReport) / 1000.0).coerceAtLeast(0.1)
-                                    val speed = (bytesSinceReport / elapsedSec).toLong()
-                                    bytesSinceReport = 0L
-                                    lastReport = now
-                                    val updated = updateAndGet(initialItem.id) {
-                                        it.copy(
-                                            downloadedBytes = downloaded,
-                                            totalBytes = totalBytes,
-                                            speedBytesPerSec = speed,
-                                            status = DownloadStatus.DOWNLOADING,
-                                        )
-                                    }
-                                    if (updated != null) {
-                                        saveMeta(updated)
-                                        postNotification(updated)
-                                    }
-                                }
+                    if (needsMux) {
+                        val audioUrl = initialItem.audioUrl!!
+                        val muxAttempt = runCatching {
+                            audioPartFile.delete()
+                            downloadUrlToFile(
+                                itemId = initialItem.id,
+                                url = audioUrl,
+                                preferredUa = initialItem.audioUserAgent ?: initialItem.userAgent,
+                                etag = null,
+                                outFile = audioPartFile,
+                                reportProgress = false,
+                            )
+                            val isWebm = finalFile.extension.equals("webm", ignoreCase = true)
+                            MediaMuxerHelper.muxVideoAndAudio(
+                                videoFile = partFile,
+                                audioFile = audioPartFile,
+                                outputFile = finalFile,
+                                isWebm = isWebm,
+                            ).getOrThrow()
+                        }
+                        if (muxAttempt.isSuccess) {
+                            partFile.delete()
+                            audioPartFile.delete()
+                        } else {
+                            audioPartFile.delete()
+                            val fallbackUrl = initialItem.fallbackMuxedUrl
+                            if (!fallbackUrl.isNullOrBlank() && SourceDetector.isSafeWebUrl(fallbackUrl)) {
+                                partFile.delete()
+                                downloadUrlToFile(
+                                    itemId = initialItem.id,
+                                    url = fallbackUrl,
+                                    preferredUa = initialItem.userAgent,
+                                    etag = null,
+                                    outFile = partFile,
+                                    reportProgress = true,
+                                )
+                                if (finalFile.exists()) finalFile.delete()
+                                partFile.renameTo(finalFile)
+                            } else {
+                                throw muxAttempt.exceptionOrNull()
+                                    ?: IllegalStateException("Could not combine video and audio tracks")
                             }
                         }
+                    } else {
+                        if (finalFile.exists()) finalFile.delete()
+                        partFile.renameTo(finalFile)
                     }
-
-                    val finalFile = File(initialItem.localPath)
-                    if (finalFile.exists()) finalFile.delete()
-                    partFile.renameTo(finalFile)
 
                     // Copy to custom user-selected SAF folder if provided
                     var safCopyWarning: String? = null
@@ -377,11 +352,12 @@ class DownloadManager(
                         }
                     }
 
+                    val finalSize = finalFile.length()
                     val finished = updateAndGet(initialItem.id) {
                         it.copy(
                             status = DownloadStatus.COMPLETED,
-                            downloadedBytes = finalFile.length(),
-                            totalBytes = maxOf(totalBytes, finalFile.length()),
+                            downloadedBytes = finalSize,
+                            totalBytes = maxOf(videoResult.totalBytes, finalSize),
                             speedBytesPerSec = 0L,
                             errorMessage = safCopyWarning,
                         )
@@ -390,20 +366,135 @@ class DownloadManager(
                         saveMeta(finished)
                         postNotification(finished)
                     }
+                }.onFailure { err ->
+                    audioPartFile.delete()
+                    val failed = updateAndGet(initialItem.id) {
+                        if (it.status == DownloadStatus.PAUSED) it
+                        else it.copy(
+                            status = DownloadStatus.FAILED,
+                            speedBytesPerSec = 0L,
+                            errorMessage = err.localizedMessage ?: "Download failed",
+                        )
+                    }
+                    if (failed != null) saveMeta(failed)
                 }
-            }.onFailure { err ->
-                val failed = updateAndGet(initialItem.id) {
-                    if (it.status == DownloadStatus.PAUSED) it
-                    else it.copy(
-                        status = DownloadStatus.FAILED,
-                        speedBytesPerSec = 0L,
-                        errorMessage = err.localizedMessage ?: "Download failed",
-                    )
-                }
-                if (failed != null) saveMeta(failed)
             }
         }
         activeJobs[initialItem.id] = job
+    }
+
+    private data class HttpFileResult(val totalBytes: Long)
+
+    private fun downloadUrlToFile(
+        itemId: String,
+        url: String,
+        preferredUa: String?,
+        etag: String?,
+        outFile: File,
+        reportProgress: Boolean,
+    ): HttpFileResult {
+        val existingOffset = if (reportProgress && outFile.exists()) outFile.length() else 0L
+        val isGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+        val uaCandidates = buildList {
+            preferredUa?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (isGoogleVideo) {
+                addAll(com.example.streamforge.net.InnerTube.fallbackUserAgents)
+            } else {
+                add("AloneTube/1.0 (Android)")
+            }
+        }.distinct()
+
+        var activeRes: okhttp3.Response? = null
+        var lastErr = "Download failed"
+        for (ua in uaCandidates) {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .header("Accept", "*/*")
+            if (existingOffset > 0L) {
+                reqBuilder.header("Range", "bytes=$existingOffset-")
+                etag?.let { reqBuilder.header("If-Range", it) }
+            }
+            val res = httpClient.newCall(reqBuilder.build()).execute()
+            if (res.isSuccessful || res.code == 206) {
+                activeRes = res
+                break
+            } else {
+                lastErr = "HTTP ${res.code} ${res.message}"
+                val code = res.code
+                res.close()
+                if (code != 403 && code != 416) {
+                    error(lastErr)
+                }
+            }
+        }
+
+        val res = activeRes ?: error(lastErr)
+        res.use {
+            val body = res.body ?: error("Empty response body")
+            val isPartial = res.code == 206
+            val resEtag = res.header("ETag") ?: etag
+            val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
+
+            val totalBytes = if (isPartial) {
+                res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                    ?: (existingOffset + body.contentLength())
+            } else {
+                body.contentLength()
+            }
+
+            val append = isPartial && existingOffset > 0L
+            var downloaded = if (append) existingOffset else 0L
+            var lastReport = System.currentTimeMillis()
+            var bytesSinceReport = 0L
+
+            if (reportProgress) {
+                updateItem(itemId) {
+                    it.copy(
+                        totalBytes = totalBytes,
+                        downloadedBytes = downloaded,
+                        etag = resEtag,
+                        supportsResume = acceptRanges,
+                    )
+                }
+            }
+
+            FileOutputStream(outFile, append).use { fos ->
+                body.byteStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        fos.write(buf, 0, read)
+                        downloaded += read
+                        bytesSinceReport += read
+
+                        if (reportProgress) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 400L) {
+                                val elapsedSec = ((now - lastReport) / 1000.0).coerceAtLeast(0.1)
+                                val speed = (bytesSinceReport / elapsedSec).toLong()
+                                bytesSinceReport = 0L
+                                lastReport = now
+                                val updated = updateAndGet(itemId) {
+                                    it.copy(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speed,
+                                        status = DownloadStatus.DOWNLOADING,
+                                    )
+                                }
+                                if (updated != null) {
+                                    saveMeta(updated)
+                                    postNotification(updated)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return HttpFileResult(totalBytes = maxOf(totalBytes, outFile.length()))
+        }
     }
 
     private fun restorePersistedDownloads() {
@@ -432,6 +523,9 @@ class DownloadManager(
                     qualityLabel = o.optString("qualityLabel", ""),
                     sourceUrl = o.optString("sourceUrl", ""),
                     userAgent = o.optString("userAgent").takeIf { it.isNotBlank() },
+                    audioUrl = o.optString("audioUrl").takeIf { it.isNotBlank() },
+                    audioUserAgent = o.optString("audioUserAgent").takeIf { it.isNotBlank() },
+                    fallbackMuxedUrl = o.optString("fallbackMuxedUrl").takeIf { it.isNotBlank() },
                     createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
                 )
             }.getOrNull()
@@ -459,6 +553,9 @@ class DownloadManager(
                 .put("qualityLabel", item.qualityLabel)
                 .put("sourceUrl", item.sourceUrl)
                 .put("userAgent", item.userAgent.orEmpty())
+                .put("audioUrl", item.audioUrl.orEmpty())
+                .put("audioUserAgent", item.audioUserAgent.orEmpty())
+                .put("fallbackMuxedUrl", item.fallbackMuxedUrl.orEmpty())
                 .put("createdAtMs", item.createdAtMs)
             metaFileFor(item).writeText(json.toString())
         }
@@ -485,6 +582,7 @@ class DownloadManager(
     }
 
     private fun partFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.part")
+    private fun audioPartFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.audio.part")
     private fun metaFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.meta")
 
     private fun deriveFilename(url: String, scheme: DownloadScheme): String {

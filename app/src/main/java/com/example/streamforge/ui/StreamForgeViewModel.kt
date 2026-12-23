@@ -23,9 +23,11 @@ import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.TorrentItem
 import com.example.streamforge.model.UiResult
+import com.example.streamforge.model.VideoFormat
 import com.example.streamforge.model.VideoInfo
 import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.net.SourceDetector
+import com.example.streamforge.player.ExternalPlayerLauncher
 import com.example.streamforge.player.PlayerActivity
 import com.example.streamforge.ui.screens.WebCommandEvent
 import com.example.streamforge.ui.screens.WebCommandType
@@ -37,6 +39,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -194,6 +198,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private var sleepTimerJob: Job? = null
     private val autoQueuedVideoIds = mutableSetOf<String>()
+    private val autoResolveSemaphore = Semaphore(3)
 
     val curatedStreams: List<CuratedSampleStream> = listOf(
         CuratedSampleStream(
@@ -474,7 +479,14 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun launchPlayer(context: Context, req: MediaLaunchRequest) {
-        PlayerActivity.launch(context, req)
+        if (preferences.value.useExternalPlayer) {
+            val openedExternal = ExternalPlayerLauncher.open(context, req)
+            if (!openedExternal) {
+                _statusBanner.value = "No external video player found — playing inside AloneTube"
+            }
+        } else {
+            PlayerActivity.launch(context, req)
+        }
     }
 
     fun loadYouTubeVideo(videoIdOrUrl: String) {
@@ -561,6 +573,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         sourceUrl: String = "",
         qualityLabel: String = "",
         userAgent: String? = null,
+        audioUrl: String? = null,
+        audioUserAgent: String? = null,
+        fallbackMuxedUrl: String? = null,
     ) {
         val prefs = preferences.value
         val effectiveSaf = safTreeUri ?: if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
@@ -575,12 +590,106 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             qualityLabel = qualityLabel,
             sourceUrl = sourceUrl.ifBlank { url },
             userAgent = userAgent,
+            audioUrl = audioUrl,
+            audioUserAgent = audioUserAgent,
+            fallbackMuxedUrl = fallbackMuxedUrl,
         )
         _statusBanner.value = if (item != null) {
             "Download queued: ${item.title}"
         } else {
             "Enter a valid http(s)://, magnet:, or plugin:// link"
         }
+    }
+
+    fun enqueueVideoFormatDownload(
+        info: VideoInfo,
+        selectedFormat: VideoFormat,
+        fileName: String? = null,
+        safTreeUri: Uri? = null,
+        audioOnly: Boolean = false,
+    ) {
+        val isShort = info.watchUrl.contains("/shorts/", ignoreCase = true)
+        val ext = when {
+            audioOnly || (selectedFormat.hasAudio && !selectedFormat.hasVideo) ->
+                if (selectedFormat.mimeType.contains("webm", true)) "webm" else "m4a"
+            selectedFormat.mimeType.contains("webm", true) -> "webm"
+            else -> "mp4"
+        }
+        val defaultStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { info.videoId }
+        val resolvedTitle = fileName?.takeIf { it.isNotBlank() } ?: "${defaultStem}_${selectedFormat.qualityLabel}.$ext"
+
+        if (audioOnly || (selectedFormat.hasAudio && !selectedFormat.hasVideo) || selectedFormat.hasAudio) {
+            enqueueDownload(
+                url = selectedFormat.url,
+                title = resolvedTitle,
+                safTreeUri = safTreeUri,
+                isShort = isShort,
+                sourceUrl = info.watchUrl,
+                qualityLabel = if (audioOnly) "Audio" else selectedFormat.qualityLabel,
+                userAgent = selectedFormat.clientUserAgent,
+            )
+            return
+        }
+
+        // Video-only adaptive format: pair with matching audio-only track so BOTH video and audio are saved
+        val companionAudio = pickCompanionAudio(info, selectedFormat)
+        val muxedFallback = pickBestMuxedFallback(info)
+        if (companionAudio != null) {
+            enqueueDownload(
+                url = selectedFormat.url,
+                title = resolvedTitle,
+                safTreeUri = safTreeUri,
+                isShort = isShort,
+                sourceUrl = info.watchUrl,
+                qualityLabel = selectedFormat.qualityLabel,
+                userAgent = selectedFormat.clientUserAgent,
+                audioUrl = companionAudio.url,
+                audioUserAgent = companionAudio.clientUserAgent,
+                fallbackMuxedUrl = muxedFallback?.url,
+            )
+        } else if (muxedFallback != null) {
+            enqueueDownload(
+                url = muxedFallback.url,
+                title = resolvedTitle,
+                safTreeUri = safTreeUri,
+                isShort = isShort,
+                sourceUrl = info.watchUrl,
+                qualityLabel = muxedFallback.qualityLabel,
+                userAgent = muxedFallback.clientUserAgent,
+            )
+        } else {
+            enqueueDownload(
+                url = selectedFormat.url,
+                title = resolvedTitle,
+                safTreeUri = safTreeUri,
+                isShort = isShort,
+                sourceUrl = info.watchUrl,
+                qualityLabel = selectedFormat.qualityLabel,
+                userAgent = selectedFormat.clientUserAgent,
+            )
+        }
+    }
+
+    private fun pickCompanionAudio(info: VideoInfo, videoFmt: VideoFormat): VideoFormat? {
+        if (videoFmt.hasAudio && videoFmt.hasVideo) return null
+        val wantWebm = videoFmt.mimeType.contains("webm", ignoreCase = true)
+        val audioOnlyTracks = info.formats.filter { it.hasAudio && !it.hasVideo }
+        val sameContainer = audioOnlyTracks.filter {
+            if (wantWebm) it.mimeType.contains("webm", ignoreCase = true)
+            else it.mimeType.contains("mp4", ignoreCase = true)
+        }
+        return sameContainer.maxByOrNull { it.bitrate }
+            ?: audioOnlyTracks.maxByOrNull { it.bitrate }
+    }
+
+    private fun pickBestMuxedFallback(info: VideoInfo): VideoFormat? {
+        return info.formats
+            .filter { it.hasVideo && it.hasAudio }
+            .sortedWith(
+                compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) }
+                    .thenByDescending { it.bitrate },
+            )
+            .firstOrNull()
     }
 
     fun openCustomDownloadForUrl(
@@ -657,16 +766,14 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
-        val maxQueuedPerScan = 2
         var queued = 0
         for (rawUrl in urls) {
-            if (queued >= maxQueuedPerScan) break
             if (autoDownloadSingle(rawUrl, announce = false)) {
                 queued += 1
             }
         }
         if (queued > 0) {
-            _statusBanner.value = "Auto-saving $queued recommended video/Short(s) offline"
+            _statusBanner.value = "Auto-saving $queued video/Short(s) from page"
         }
     }
 
@@ -679,34 +786,62 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         if (downloadManager.hasDownloadMatching(vid)) return false
 
         viewModelScope.launch {
-            innerTube.player(vid)
-                .onSuccess { info ->
+            autoResolveSemaphore.withPermit {
+                val result = innerTube.player(vid)
+                result.onSuccess { info ->
                     val dlQuality = prefs.autoDownloadQuality
-                    val best = if (dlQuality.audioOnly) {
-                        info.formats.filter { it.hasAudio && !it.hasVideo }
-                            .sortedByDescending { it.bitrate }
-                            .firstOrNull()
+                    val isAudioMode = dlQuality.audioOnly
+                    val cap = dlQuality.maxHeight
+
+                    val chosenVideo: VideoFormat?
+                    val companionAudio: VideoFormat?
+                    val muxedFallback = pickBestMuxedFallback(info)
+
+                    if (isAudioMode) {
+                        chosenVideo = info.formats.filter { it.hasAudio && !it.hasVideo }
+                            .maxByOrNull { it.bitrate }
                             ?: info.formats.firstOrNull { it.hasAudio }
+                        companionAudio = null
                     } else {
-                        val cap = dlQuality.maxHeight
-                        info.formats
+                        // Prefer highest matching video-only+audio pair when requested cap > 360p, else muxed
+                        val bestMuxed = info.formats
                             .filter { it.hasVideo && it.hasAudio }
                             .sortedWith(
-                                compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
                                     .thenByDescending { parseFormatHeight(it.qualityLabel) }
                                     .thenByDescending { it.bitrate },
                             )
                             .firstOrNull()
-                            ?: info.formats.filter { it.hasVideo }
-                                .sortedWith(
-                                    compareByDescending<com.example.streamforge.model.VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
-                                        .thenByDescending { parseFormatHeight(it.qualityLabel) }
-                                        .thenByDescending { it.bitrate },
-                                )
-                                .firstOrNull()
-                            ?: info.formats.firstOrNull()
+                        val bestAdaptiveVideo = info.formats
+                            .filter { it.hasVideo && !it.hasAudio }
+                            .sortedWith(
+                                compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                    .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                    .thenByDescending { it.bitrate },
+                            )
+                            .firstOrNull()
+                        val adaptiveAudio = bestAdaptiveVideo?.let { pickCompanionAudio(info, it) }
+
+                        val adaptiveHeight = bestAdaptiveVideo?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+                        val muxedHeight = bestMuxed?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+
+                        if (bestAdaptiveVideo != null && adaptiveAudio != null && (bestMuxed == null || adaptiveHeight > muxedHeight)) {
+                            chosenVideo = bestAdaptiveVideo
+                            companionAudio = adaptiveAudio
+                        } else if (bestMuxed != null) {
+                            chosenVideo = bestMuxed
+                            companionAudio = null
+                        } else if (bestAdaptiveVideo != null && adaptiveAudio != null) {
+                            chosenVideo = bestAdaptiveVideo
+                            companionAudio = adaptiveAudio
+                        } else {
+                            // Never knowingly save a video-only track with no audio
+                            chosenVideo = null
+                            companionAudio = null
+                        }
                     }
-                    if (best != null) {
+
+                    if (chosenVideo != null) {
                         if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART && prefs.smartStorageLimitMb > 0) {
                             downloadManager.enforceSmartStorageCap(prefs.smartStorageLimitMb.toLong() * 1024L * 1024L)
                         }
@@ -714,28 +849,36 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         val prefix = if (isShort) "Short" else "Video"
                         val safeStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
                         val ext = when {
-                            dlQuality.audioOnly || (best.hasAudio && !best.hasVideo) -> "m4a"
-                            best.mimeType.contains("webm", true) -> "webm"
+                            isAudioMode || (chosenVideo.hasAudio && !chosenVideo.hasVideo) ->
+                                if (chosenVideo.mimeType.contains("webm", true)) "webm" else "m4a"
+                            chosenVideo.mimeType.contains("webm", true) -> "webm"
                             else -> "mp4"
                         }
                         val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
                             prefs.customDownloadFolderUri?.let { Uri.parse(it) }
                         } else null
                         downloadManager.enqueue(
-                            rawUrl = best.url,
+                            rawUrl = chosenVideo.url,
                             title = "${prefix}_${safeStem}_${vid}.$ext",
                             safTreeUri = safUri,
                             isShort = isShort,
                             isAutoSaved = true,
-                            qualityLabel = if (dlQuality.audioOnly) "Audio" else best.qualityLabel,
+                            qualityLabel = if (isAudioMode) "Audio" else chosenVideo.qualityLabel,
                             sourceUrl = rawUrl,
-                            userAgent = best.clientUserAgent,
+                            userAgent = chosenVideo.clientUserAgent,
+                            audioUrl = companionAudio?.url,
+                            audioUserAgent = companionAudio?.clientUserAgent,
+                            fallbackMuxedUrl = muxedFallback?.url,
                         )
                         if (announce) {
-                            _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (dlQuality.audioOnly) "Audio" else best.qualityLabel}): ${info.title}"
+                            _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
                         }
                     }
+                }.onFailure {
+                    // Allow retry on later scan if resolution temporarily failed
+                    autoQueuedVideoIds.remove(vid)
                 }
+            }
         }
         return true
     }
@@ -775,7 +918,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             }
             return
         }
-        _statusBanner.value = "Opening in Background Player…"
+        _statusBanner.value = if (preferences.value.useExternalPlayer) "Opening in External Player…" else "Opening in Background Player…"
         viewModelScope.launch {
             innerTube.player(vid)
                 .onSuccess { info ->
@@ -955,6 +1098,14 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setPipEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsStore.setPipEnabled(enabled) }
+    }
+
+    fun setPipSeekSeconds(seconds: Int) {
+        val clamped = when (seconds) {
+            5, 10, 15 -> seconds
+            else -> 10
+        }
+        viewModelScope.launch { prefsStore.setPipSeekSeconds(clamped) }
     }
 
     fun setAdBlockEnabled(enabled: Boolean) {
@@ -1223,6 +1374,17 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             prefsStore.setPreferredMaxQuality(quality)
             _statusBanner.value = "Preferred max quality: ${quality.label} (on available videos)"
+        }
+    }
+
+    fun setUseExternalPlayer(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setUseExternalPlayer(enabled)
+            _statusBanner.value = if (enabled) {
+                "Videos will open in your external player"
+            } else {
+                "Videos will play inside AloneTube"
+            }
         }
     }
 

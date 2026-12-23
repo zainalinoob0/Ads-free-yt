@@ -1,10 +1,16 @@
 package com.example
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -125,18 +131,67 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private const val ACTION_PIP_TOGGLE_PLAY = "com.example.alonetube.PIP_TOGGLE_PLAY"
+        private const val ACTION_PIP_PREV_SHORT = "com.example.alonetube.PIP_PREV_SHORT"
+        private const val ACTION_PIP_NEXT_SHORT = "com.example.alonetube.PIP_NEXT_SHORT"
+        private const val ACTION_PIP_SEEK_BACK = "com.example.alonetube.PIP_SEEK_BACK"
+        private const val ACTION_PIP_SEEK_FORWARD = "com.example.alonetube.PIP_SEEK_FORWARD"
+    }
+
     private val viewModel: StreamForgeViewModel by viewModels()
     private var isInPip by mutableStateOf(false)
+    private var pipReceiverRegistered = false
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val step = viewModel.preferences.value.pipSeekSeconds
+            when (intent?.action) {
+                ACTION_PIP_TOGGLE_PLAY -> {
+                    viewModel.sendWebCommand(WebCommandType.TOGGLE_PLAY_PAUSE)
+                    window?.decorView?.postDelayed({ syncPipParams() }, 250L)
+                }
+                ACTION_PIP_PREV_SHORT -> viewModel.sendWebCommand(WebCommandType.PREV_SHORT)
+                ACTION_PIP_NEXT_SHORT -> viewModel.sendWebCommand(WebCommandType.NEXT_SHORT)
+                ACTION_PIP_SEEK_BACK -> {
+                    val cmd = when (step) {
+                        5 -> WebCommandType.SEEK_BACK_5
+                        15 -> WebCommandType.SEEK_BACK_15
+                        else -> WebCommandType.SEEK_BACK_10
+                    }
+                    viewModel.sendWebCommand(cmd)
+                }
+                ACTION_PIP_SEEK_FORWARD -> {
+                    val cmd = when (step) {
+                        5 -> WebCommandType.SEEK_FORWARD_5
+                        15 -> WebCommandType.SEEK_FORWARD_15
+                        else -> WebCommandType.SEEK_FORWARD_10
+                    }
+                    viewModel.sendWebCommand(cmd)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_TOGGLE_PLAY)
+            addAction(ACTION_PIP_PREV_SHORT)
+            addAction(ACTION_PIP_NEXT_SHORT)
+            addAction(ACTION_PIP_SEEK_BACK)
+            addAction(ACTION_PIP_SEEK_FORWARD)
+        }
+        ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        pipReceiverRegistered = true
+
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             StreamForgeTheme(darkTheme = prefs.darkTheme) {
-                LaunchedEffect(prefs.pipEnabled) { syncPipParams() }
+                LaunchedEffect(prefs.pipEnabled, prefs.pipSeekSeconds) { syncPipParams() }
                 StreamForgeRoot(
                     viewModel = viewModel,
                     isInPip = isInPip,
@@ -147,17 +202,69 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipActionReceiver) }
+            pipReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
     }
 
-    private fun buildPipParams(autoEnter: Boolean, isShort: Boolean = false): PictureInPictureParams? {
+    private fun createPipAction(
+        iconRes: Int,
+        title: String,
+        action: String,
+        requestCode: Int,
+    ): RemoteAction {
+        val intent = Intent(action).setPackage(packageName)
+        val pending = PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return RemoteAction(AndroidIcon.createWithResource(this, iconRes), title, title, pending)
+    }
+
+    private fun buildPipParams(
+        autoEnter: Boolean,
+        isShort: Boolean = false,
+        isPlaying: Boolean = true,
+        seekSeconds: Int = 10,
+    ): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val step = when (seekSeconds) {
+            5, 10, 15 -> seekSeconds
+            else -> 10
+        }
         val ratio = if (isShort) Rational(9, 16) else Rational(16, 9)
+        val playPauseAction = if (isPlaying) {
+            createPipAction(R.drawable.ic_pip_pause, "Pause", ACTION_PIP_TOGGLE_PLAY, if (isShort) 102 else 202)
+        } else {
+            createPipAction(R.drawable.ic_pip_play, "Play", ACTION_PIP_TOGGLE_PLAY, if (isShort) 102 else 202)
+        }
+        val actions = if (isShort) {
+            listOf(
+                createPipAction(R.drawable.ic_pip_prev, "Back", ACTION_PIP_PREV_SHORT, 101),
+                playPauseAction,
+                createPipAction(R.drawable.ic_pip_next, "Next", ACTION_PIP_NEXT_SHORT, 103),
+            )
+        } else {
+            listOf(
+                createPipAction(R.drawable.ic_pip_rewind, "-${step}s", ACTION_PIP_SEEK_BACK, 201),
+                playPauseAction,
+                createPipAction(R.drawable.ic_pip_forward, "+${step}s", ACTION_PIP_SEEK_FORWARD, 203),
+            )
+        }
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(ratio)
+            .setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)
@@ -174,9 +281,14 @@ class MainActivity : ComponentActivity() {
     }
 
     fun syncPipParams() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val shouldAuto = canEnterPipNow()
-            buildPipParams(shouldAuto, viewModel.isPlayingShort.value)?.let { runCatching { setPictureInPictureParams(it) } }
+            buildPipParams(
+                autoEnter = shouldAuto,
+                isShort = viewModel.isPlayingShort.value,
+                isPlaying = viewModel.isMediaPlaying.value,
+                seekSeconds = viewModel.preferences.value.pipSeekSeconds,
+            )?.let { runCatching { setPictureInPictureParams(it) } }
         }
     }
 
@@ -193,6 +305,9 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            syncPipParams()
+        }
     }
 
     fun enterAppPip() {
@@ -202,7 +317,12 @@ class MainActivity : ComponentActivity() {
                 return
             }
             runCatching {
-                val params = buildPipParams(canEnterPipNow(), viewModel.isPlayingShort.value) ?: return
+                val params = buildPipParams(
+                    autoEnter = canEnterPipNow(),
+                    isShort = viewModel.isPlayingShort.value,
+                    isPlaying = viewModel.isMediaPlaying.value,
+                    seekSeconds = viewModel.preferences.value.pipSeekSeconds,
+                ) ?: return
                 enterPictureInPictureMode(params)
             }.onFailure {
                 viewModel.postBanner("Picture-in-Picture is not supported on this device")
@@ -302,7 +422,7 @@ private fun StreamForgeRoot(
         }
     }
 
-    LaunchedEffect(selectedTab, prefs.pipEnabled, isMediaPlaying, isWatchOrShortsPage, isPlayingShort) {
+    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
@@ -420,6 +540,22 @@ private fun StreamForgeRoot(
         }
     }
 
+    // Never close an actively playing video or Short on Back press: enter PiP or keep playing in background
+    val keepAliveOnBack = selectedTab == MainTab.VIDEO &&
+        youtubeMode == YouTubeMode.AD_FREE_WEB &&
+        isWatchOrShortsPage &&
+        isMediaPlaying &&
+        !isInPip
+    BackHandler(enabled = keepAliveOnBack) {
+        if (prefs.pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            onEnterPip()
+        } else if (prefs.backgroundPlayEnabled) {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
+        } else {
+            viewModel.sendWebCommand(WebCommandType.BACK)
+        }
+    }
+
     // Hide floating menu while playing a video/Short, in Settings, or in Picture-in-Picture
     val showMenu = !isInPip &&
         !(isMediaPlaying && isWatchOrShortsPage) &&
@@ -487,7 +623,7 @@ private fun StreamForgeRoot(
                 },
                 onDownloadFormat = { info, fmt ->
                     requestNotificationsIfNeeded()
-                    viewModel.enqueueDownload(fmt.url, "${info.title}_${fmt.qualityLabel}.mp4")
+                    viewModel.enqueueVideoFormatDownload(info, fmt)
                 },
                 onEnterPip = onEnterPip,
                 onOpenInAppPlayer = { url -> viewModel.openCurrentInBackgroundPlayer(context, url) },
@@ -699,6 +835,7 @@ private fun StreamForgeRoot(
                         onToggleDarkTheme = viewModel::setDarkTheme,
                         onToggleSponsorSkip = viewModel::setSponsorSkip,
                         onTogglePip = viewModel::setPipEnabled,
+                        onSetPipSeekSeconds = viewModel::setPipSeekSeconds,
                         onToggleOfflineMode = viewModel::setOfflineModeEnabled,
                         onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
                         onSetAutoDownloadQuality = viewModel::setAutoDownloadQuality,
@@ -718,6 +855,7 @@ private fun StreamForgeRoot(
                         onSelectCategory = viewModel::selectCategory,
                         onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
                         onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
+                        onToggleUseExternalPlayer = viewModel::setUseExternalPlayer,
                         onToggleBlockShorts = viewModel::setBlockShortsEnabled,
                         onToggleHideShortsNavbar = viewModel::setHideShortsNavbar,
                         onToggleHideHomeFeed = viewModel::setHideHomeFeed,
@@ -806,6 +944,7 @@ private fun StreamForgeRoot(
                         sleepTimerMin = sleepTimerMin,
                         desktopSite = prefs.desktopSite,
                         backgroundPlayEnabled = prefs.backgroundPlayEnabled,
+                        useExternalPlayer = prefs.useExternalPlayer,
                         offlineModeEnabled = prefs.offlineModeEnabled,
                         autoOfflineDownloadEnabled = prefs.autoOfflineDownloadEnabled,
                         offlineReadyCount = offlineReadyCount,
@@ -975,6 +1114,22 @@ private fun StreamForgeRoot(
                 viewModel.enqueueDownload(url, fileName, safUri)
                 viewModel.closeCustomDownload()
             },
+            onConfirmWithFormat = { url, fileName, safUri, fmt, audioOnly ->
+                requestNotificationsIfNeeded()
+                val info = dlState.videoInfo
+                if (info != null && fmt != null) {
+                    viewModel.enqueueVideoFormatDownload(
+                        info = info,
+                        selectedFormat = fmt,
+                        fileName = fileName,
+                        safTreeUri = safUri,
+                        audioOnly = audioOnly,
+                    )
+                } else {
+                    viewModel.enqueueDownload(url, fileName, safUri)
+                }
+                viewModel.closeCustomDownload()
+            },
         )
     }
 }
@@ -985,6 +1140,7 @@ private fun TopRightAllOptionsMenu(
     sleepTimerMin: Int?,
     desktopSite: Boolean,
     backgroundPlayEnabled: Boolean,
+    useExternalPlayer: Boolean,
     offlineModeEnabled: Boolean,
     autoOfflineDownloadEnabled: Boolean,
     offlineReadyCount: Int,
@@ -1083,7 +1239,7 @@ private fun TopRightAllOptionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Play in Background Player") },
+                text = { Text(if (useExternalPlayer) "Open in External Player" else "Play in Background Player") },
                 leadingIcon = { Icon(Icons.Filled.SmartDisplay, contentDescription = null) },
                 onClick = {
                     menuExpanded = false

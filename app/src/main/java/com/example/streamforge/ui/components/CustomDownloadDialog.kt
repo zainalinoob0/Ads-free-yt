@@ -71,6 +71,7 @@ fun CustomDownloadDialog(
     onAddCustomSite: ((name: String, urlTemplate: String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirmDownload: (url: String, fileName: String, safTreeUri: Uri?) -> Unit,
+    onConfirmWithFormat: ((url: String, fileName: String, safTreeUri: Uri?, selectedFormat: VideoFormat?, audioOnly: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var audioOnlyMode by remember(initialAudioOnly) { mutableStateOf(initialAudioOnly) }
@@ -201,8 +202,10 @@ fun CustomDownloadDialog(
                     ) {
                         filteredFormats.take(16).forEach { fmt ->
                             val isSelected = selectedFormat?.itag == fmt.itag
+                            val hasAudioCompanion = availableFormats.any { it.hasAudio && !it.hasVideo }
                             val typeTag = when {
                                 fmt.hasVideo && fmt.hasAudio -> "A+V"
+                                fmt.hasVideo && hasAudioCompanion -> "A+V Mux"
                                 fmt.hasVideo -> "Video"
                                 else -> "Audio"
                             }
@@ -322,11 +325,12 @@ fun CustomDownloadDialog(
                 onClick = {
                     val trimmedUrl = customUrl.trim()
                     if (trimmedUrl.isNotBlank()) {
-                        onConfirmDownload(
-                            trimmedUrl,
-                            fileName.trim().ifEmpty { "download.mp4" },
-                            pickedFolderUri,
-                        )
+                        val finalName = fileName.trim().ifEmpty { "download.mp4" }
+                        if (onConfirmWithFormat != null) {
+                            onConfirmWithFormat(trimmedUrl, finalName, pickedFolderUri, selectedFormat, audioOnlyMode)
+                        } else {
+                            onConfirmDownload(trimmedUrl, finalName, pickedFolderUri)
+                        }
                     }
                 },
                 enabled = customUrl.isNotBlank() && !isLoadingFormats,

@@ -88,6 +88,15 @@ enum class WebCommandType {
     RELOAD,
     HOME,
     PAUSE_MEDIA,
+    TOGGLE_PLAY_PAUSE,
+    NEXT_SHORT,
+    PREV_SHORT,
+    SEEK_BACK_5,
+    SEEK_BACK_10,
+    SEEK_BACK_15,
+    SEEK_FORWARD_5,
+    SEEK_FORWARD_10,
+    SEEK_FORWARD_15,
 }
 
 data class WebCommandEvent(
@@ -304,15 +313,30 @@ private fun buildNouTubeInjectionJs(
         cssBuilder.append(
             """
             ytm-promoted-sparkles-web-renderer,
+            ytm-promoted-sparkles-text-search-renderer,
             ytm-promoted-video-renderer,
             ytm-companion-ad-renderer,
             ytm-ad-slot-renderer,
             ytm-in-feed-ad-layout-renderer,
+            ytm-statement-banner-renderer,
+            ytm-search-pyv-renderer,
             ad-slot-renderer,
+            ad-badge-view-model,
+            feed-ad-metadata-view-model,
+            ytm-feed-nudge-renderer,
+            ytd-ad-slot-renderer,
+            ytd-in-feed-ad-layout-renderer,
             ytd-display-ad-renderer,
             ytd-banner-promo-renderer,
             ytmusic-mealbar-promo-renderer,
             ytmusic-statement-banner-renderer,
+            ytm-rich-item-renderer:has(ad-slot-renderer),
+            ytm-rich-item-renderer:has(ytm-ad-slot-renderer),
+            ytm-rich-item-renderer:has(ad-badge-view-model),
+            ytm-item-section-renderer:has(ad-slot-renderer),
+            ytm-item-section-renderer:has(ytm-ad-slot-renderer),
+            ytm-item-section-renderer:has(ytm-promoted-sparkles-web-renderer),
+            ytm-item-section-renderer:has(ad-badge-view-model),
             .video-ads,
             .ytp-ad-module,
             .ytp-ad-overlay-container,
@@ -505,6 +529,38 @@ private fun buildNouTubeInjectionJs(
         } catch (_) {}
       }
 
+      function removeSponsoredAds() {
+        if (!window.__sfBlockAds) return;
+        try {
+          const adTags = document.querySelectorAll(
+            'ad-slot-renderer, ytm-ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-in-feed-ad-layout-renderer, ytm-companion-ad-renderer, ad-badge-view-model, feed-ad-metadata-view-model'
+          );
+          for (const el of adTags) {
+            const container = el.closest('ytm-rich-item-renderer, ytm-item-section-renderer, ytm-video-with-context-renderer') || el;
+            container.style.setProperty('display', 'none', 'important');
+          }
+          // Catch mobile watch-page Sponsored install/promo cards rendered without legacy ad tag names
+          const cards = document.querySelectorAll('ytm-item-section-renderer, ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer');
+          for (const card of cards) {
+            if (card.style.display === 'none') continue;
+            if (card.querySelector('ytm-engagement-panel-section-list-renderer, #comments, ytm-comment-thread-renderer')) continue;
+            const spans = card.querySelectorAll('span, div, yt-formatted-string');
+            let isSponsored = false;
+            for (const s of spans) {
+              if (s.children.length > 0) continue;
+              const t = (s.textContent || '').trim();
+              if (t === 'Sponsored' || t.startsWith('Sponsored ·') || t.startsWith('Sponsored•')) {
+                isSponsored = true;
+                break;
+              }
+            }
+            if (isSponsored) {
+              card.style.setProperty('display', 'none', 'important');
+            }
+          }
+        } catch (_) {}
+      }
+
       window.__sfSetPipMode = function(enabled) {
         try {
           const isShort = location.pathname.indexOf('/shorts') === 0;
@@ -529,6 +585,76 @@ private fun buildNouTubeInjectionJs(
             const v = document.querySelector('video');
             if (v && v.paused) v.play().catch(() => {});
           }
+        } catch (_) {}
+      };
+
+      function getActiveVideo() {
+        const videos = Array.from(document.querySelectorAll('video'));
+        return videos.find(v => !v.paused && !v.ended && v.readyState >= 2)
+          || videos.find(v => v.offsetParent !== null && v.readyState >= 1)
+          || videos[0]
+          || null;
+      }
+
+      window.__sfTogglePlayPause = function() {
+        try {
+          const v = getActiveVideo();
+          if (!v) return;
+          if (v.paused || v.ended) {
+            v.muted = false;
+            if (v.volume === 0) v.volume = 1;
+            v.play().catch(() => {});
+          } else {
+            v.pause();
+          }
+          setTimeout(reportPlayingState, 80);
+        } catch (_) {}
+      };
+
+      window.__sfSeekBy = function(deltaSec) {
+        try {
+          const v = getActiveVideo();
+          if (!v) return;
+          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 1e9;
+          v.currentTime = Math.max(0, Math.min(dur, v.currentTime + deltaSec));
+        } catch (_) {}
+      };
+
+      window.__sfNextShort = function() {
+        try {
+          const btn = document.querySelector(
+            '#navigation-button-down button, ytd-reel-video-renderer[is-active] #navigation-button-down button, button[aria-label*="Next video" i], button[aria-label*="Next short" i]'
+          );
+          if (btn) {
+            btn.click();
+            return;
+          }
+          const scroller = document.querySelector('#shorts-inner-container, ytm-reel-player-overlay-renderer, ytm-shorts-page') || window;
+          if (scroller && typeof scroller.scrollBy === 'function') {
+            scroller.scrollBy({ top: window.innerHeight * 0.95, behavior: 'smooth' });
+          } else {
+            window.scrollBy(0, window.innerHeight * 0.95);
+          }
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+        } catch (_) {}
+      };
+
+      window.__sfPrevShort = function() {
+        try {
+          const btn = document.querySelector(
+            '#navigation-button-up button, ytd-reel-video-renderer[is-active] #navigation-button-up button, button[aria-label*="Previous video" i], button[aria-label*="Previous short" i]'
+          );
+          if (btn) {
+            btn.click();
+            return;
+          }
+          const scroller = document.querySelector('#shorts-inner-container, ytm-reel-player-overlay-renderer, ytm-shorts-page') || window;
+          if (scroller && typeof scroller.scrollBy === 'function') {
+            scroller.scrollBy({ top: -window.innerHeight * 0.95, behavior: 'smooth' });
+          } else {
+            window.scrollBy(0, -window.innerHeight * 0.95);
+          }
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true }));
         } catch (_) {}
       };
 
@@ -613,22 +739,38 @@ private fun buildNouTubeInjectionJs(
         } catch (_) {}
       }
 
+      function extractYtId(rawUrl) {
+        try {
+          const u = new URL(rawUrl, location.origin);
+          if (u.pathname.indexOf('/shorts/') === 0) {
+            const seg = u.pathname.slice(8).split('/')[0];
+            return seg && seg.length === 11 ? seg : '';
+          }
+          const v = u.searchParams.get('v');
+          return v && v.length === 11 ? v : '';
+        } catch (_) {
+          return '';
+        }
+      }
+
       function scanRecommendedLinks() {
         if (!window.__sfAutoDownloadRecommended) return;
         try {
           if (!window.AloneTubeBridge || typeof window.AloneTubeBridge.onRecommendedVideosFound !== 'function') return;
-          const seen = new Set();
-          const currentHref = location.href;
-          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href^="/shorts/"], a[href*="youtube.com/shorts/"]'));
+          window.__sfReportedAutoIds = window.__sfReportedAutoIds || new Set();
+          const currentId = extractYtId(location.href);
+          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'));
           const urls = [];
           for (const a of anchors) {
-            if (urls.length >= 6) break;
+            if (urls.length >= 60) break;
             const raw = a.href || '';
-            if (!raw || raw === currentHref) continue;
+            if (!raw) continue;
             if (raw.includes('googleadservices') || raw.includes('doubleclick')) continue;
+            const id = extractYtId(raw);
+            if (!id || id === currentId) continue;
+            if (window.__sfReportedAutoIds.has(id)) continue;
+            window.__sfReportedAutoIds.add(id);
             const clean = raw.split('#')[0];
-            if (seen.has(clean)) continue;
-            seen.add(clean);
             urls.push(clean);
           }
           if (urls.length > 0) {
@@ -655,6 +797,12 @@ private fun buildNouTubeInjectionJs(
           const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
           if (!adActive) forceUnmuteIfNotAd(false);
         }, true);
+        let scrollScanTimer = null;
+        window.addEventListener('scroll', () => {
+          if (!window.__sfAutoDownloadRecommended) return;
+          if (scrollScanTimer) clearTimeout(scrollScanTimer);
+          scrollScanTimer = setTimeout(scanRecommendedLinks, 700);
+        }, { passive: true });
 
         let lastSlowTick = 0;
         let lastRecScan = 0;
@@ -691,6 +839,7 @@ private fun buildNouTubeInjectionJs(
             const now = Date.now();
             if (now - lastSlowTick > 1400) {
               lastSlowTick = now;
+              removeSponsoredAds();
               if (window.__sfDisableAutoplay) {
                 const autoBtn = document.querySelector('.ytm-autonav-toggle-button-container[aria-pressed="true"], button.ytp-button[data-tooltip-target-id="ytp-autonav-toggle-button"][aria-checked="true"]');
                 if (autoBtn) autoBtn.click();
@@ -703,14 +852,17 @@ private fun buildNouTubeInjectionJs(
                 applyPreferredQuality();
               }
             }
-            if (now - lastRecScan > 4500) {
+            if (now - lastRecScan > 2500) {
               lastRecScan = now;
               scanRecommendedLinks();
             }
           } catch (_) {}
         }, 300);
+        setTimeout(removeSponsoredAds, 500);
+        setTimeout(scanRecommendedLinks, 900);
       } else {
         applyKeywordBlocklist();
+        scanRecommendedLinks();
       }
     })();
     """.trimIndent()
@@ -789,9 +941,13 @@ fun AdFreeYouTubeWebView(
             WindowInsetsControllerCompat(act.window, act.window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
         }
-        webViewRef?.postDelayed({
-            webViewRef?.evaluateJavascript("if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
-        }, 120L)
+        webViewRef?.let { wv ->
+            listOf(120L, 350L, 700L).forEach { delayMs ->
+                wv.postDelayed({
+                    wv.evaluateJavascript("if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
+                }, delayMs)
+            }
+        }
     }
 
     fun applyEarlyShield(view: WebView?, url: String?) {
@@ -852,6 +1008,36 @@ fun AdFreeYouTubeWebView(
                     "(function(){document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});})();",
                     null,
                 )
+            }
+            WebCommandType.TOGGLE_PLAY_PAUSE -> {
+                wv.evaluateJavascript(
+                    "if (window.__sfTogglePlayPause) { window.__sfTogglePlayPause(); } else { (function(){const v=document.querySelector('video'); if(v){ if(v.paused) v.play().catch(()=>{}); else v.pause(); }})(); }",
+                    null,
+                )
+            }
+            WebCommandType.NEXT_SHORT -> {
+                wv.evaluateJavascript("if (window.__sfNextShort) window.__sfNextShort();", null)
+            }
+            WebCommandType.PREV_SHORT -> {
+                wv.evaluateJavascript("if (window.__sfPrevShort) window.__sfPrevShort();", null)
+            }
+            WebCommandType.SEEK_BACK_5 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-5);", null)
+            }
+            WebCommandType.SEEK_BACK_10 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-10);", null)
+            }
+            WebCommandType.SEEK_BACK_15 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-15);", null)
+            }
+            WebCommandType.SEEK_FORWARD_5 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(5);", null)
+            }
+            WebCommandType.SEEK_FORWARD_10 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(10);", null)
+            }
+            WebCommandType.SEEK_FORWARD_15 -> {
+                wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(15);", null)
             }
         }
     }
@@ -1197,6 +1383,8 @@ fun AdFreeYouTubeWebView(
                 )
 
                 if (fullscreenLocked) {
+                    // Touch-blocking shield sits BELOW the Unlock pill so taps on the video are blocked
+                    // while taps on "Locked • Tap to Unlock" work immediately!
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1212,38 +1400,42 @@ fun AdFreeYouTubeWebView(
                                     }
                                 }
                             },
+                    )
+                    AnimatedVisibility(
+                        visible = showFullscreenUnlockPill,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 18.dp),
                     ) {
-                        AnimatedVisibility(
-                            visible = showFullscreenUnlockPill,
-                            enter = fadeIn(),
-                            exit = fadeOut(),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 16.dp),
+                        Surface(
+                            onClick = {
+                                fullscreenLocked = false
+                                showFullscreenUnlockPill = false
+                            },
+                            color = Color.Black.copy(alpha = 0.86f),
+                            shape = RoundedCornerShape(999.dp),
+                            tonalElevation = 6.dp,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.testTag("fullscreen_unlock_button"),
                         ) {
-                            Surface(
-                                onClick = { fullscreenLocked = false },
-                                color = Color.Black.copy(alpha = 0.80f),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("fullscreen_unlock_button"),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.LockOpen,
-                                        contentDescription = "Unlock screen",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = "Locked • Tap to Unlock",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = Color.White,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = "Unlock screen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "Locked • Tap to Unlock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                )
                             }
                         }
                     }

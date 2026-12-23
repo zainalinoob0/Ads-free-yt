@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_streamforge_fg_1797918754096"
+        android:drawable="@drawable/alonetube_logo"
         android:gravity="center" />
 </layer-list>

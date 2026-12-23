@@ -179,7 +179,9 @@ fun SettingsHubScreen(
     onToggleHideComments: (Boolean) -> Unit,
     onToggleDisableAutoplay: (Boolean) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
+    onToggleUseExternalPlayer: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
+    onSetPipSeekSeconds: (Int) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
@@ -277,7 +279,9 @@ fun SettingsHubScreen(
                 onToggleAdBlock = onToggleAdBlock,
                 onToggleDisableAutoplay = onToggleDisableAutoplay,
                 onToggleBackgroundPlay = onToggleBackgroundPlay,
+                onToggleUseExternalPlayer = onToggleUseExternalPlayer,
                 onTogglePip = onTogglePip,
+                onSetPipSeekSeconds = onSetPipSeekSeconds,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onSetAutoDownloadQuality = onSetAutoDownloadQuality,
@@ -491,7 +495,9 @@ private fun PreferencesSubPage(
     onToggleAdBlock: (Boolean) -> Unit,
     onToggleDisableAutoplay: (Boolean) -> Unit,
     onToggleBackgroundPlay: (Boolean) -> Unit,
+    onToggleUseExternalPlayer: (Boolean) -> Unit,
     onTogglePip: (Boolean) -> Unit,
+    onSetPipSeekSeconds: (Int) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
@@ -595,11 +601,42 @@ private fun PreferencesSubPage(
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.Headphones, "Background audio play", "Keep YouTube & Music playing across tabs.", prefs.backgroundPlayEnabled, onToggleBackgroundPlay)
                 SettingsDivider()
+                SettingsSwitchRow(Icons.Filled.SmartDisplay, "Use external video player", "Open videos in VLC, MX Player, or system player.", prefs.useExternalPlayer, onToggleUseExternalPlayer)
+                SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.PictureInPictureAlt, "Picture-in-picture", "Keep video playing in a floating window.", prefs.pipEnabled, onTogglePip)
+                SettingsDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "PiP seek step (long videos): ${prefs.pipSeekSeconds}s",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = "Short videos show Back / Play-Pause / Next in PiP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(5, 10, 15).forEach { sec ->
+                            AssistChip(
+                                onClick = { onSetPipSeekSeconds(sec) },
+                                label = { Text(if (prefs.pipSeekSeconds == sec) "✓ ${sec}s" else "${sec}s") },
+                                modifier = Modifier.testTag("pip_seek_${sec}s"),
+                            )
+                        }
+                    }
+                }
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.CloudOff, "Offline mode", "Prefer cached pages & downloaded files.", prefs.offlineModeEnabled, onToggleOfflineMode)
                 SettingsDivider()
-                SettingsSwitchRow(Icons.Filled.FileDownload, "Auto-save videos & Shorts offline", "Automatically queues played videos & Shorts for offline saving.", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
+                SettingsSwitchRow(Icons.Filled.FileDownload, "Auto-save videos & Shorts offline", "Automatically downloads all videos & Shorts from the main page (with audio & video).", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)
             }

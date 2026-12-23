@@ -34,9 +34,11 @@ class PreferencesStore(private val context: Context) {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val SPONSOR_SKIP = booleanPreferencesKey("sponsor_skip")
         val PIP_ENABLED = booleanPreferencesKey("pip_enabled")
+        val PIP_SEEK_SECONDS = intPreferencesKey("pip_seek_seconds")
         val ADBLOCK_ENABLED = booleanPreferencesKey("adblock_enabled")
         val HTML_STRIP_ENABLED = booleanPreferencesKey("html_strip_enabled")
         val BACKGROUND_PLAY = booleanPreferencesKey("background_play")
+        val USE_EXTERNAL_PLAYER = booleanPreferencesKey("use_external_player")
         val BLOCK_SHORTS = booleanPreferencesKey("block_shorts")
         val HIDE_SHORTS_NAVBAR = booleanPreferencesKey("hide_shorts_navbar")
         val HIDE_HOME_FEED = booleanPreferencesKey("hide_home_feed")
@@ -73,9 +75,11 @@ class PreferencesStore(private val context: Context) {
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             sponsorSkipEnabled = prefs[Keys.SPONSOR_SKIP] ?: true,
             pipEnabled = prefs[Keys.PIP_ENABLED] ?: true,
+            pipSeekSeconds = (prefs[Keys.PIP_SEEK_SECONDS] ?: 10).let { if (it in listOf(5, 10, 15)) it else 10 },
             adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true,
             htmlStripEnabled = prefs[Keys.HTML_STRIP_ENABLED] ?: true,
             backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY] ?: true,
+            useExternalPlayer = prefs[Keys.USE_EXTERNAL_PLAYER] ?: true,
             blockShortsEnabled = prefs[Keys.BLOCK_SHORTS] ?: true,
             hideShortsNavbar = prefs[Keys.HIDE_SHORTS_NAVBAR] ?: false,
             hideHomeFeed = prefs[Keys.HIDE_HOME_FEED] ?: false,
@@ -160,6 +164,11 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.PIP_ENABLED] = enabled }
     }
 
+    suspend fun setPipSeekSeconds(seconds: Int) {
+        val valid = if (seconds in listOf(5, 10, 15)) seconds else 10
+        context.streamForgeDataStore.edit { it[Keys.PIP_SEEK_SECONDS] = valid }
+    }
+
     suspend fun setAdBlockEnabled(enabled: Boolean) {
         context.streamForgeDataStore.edit { it[Keys.ADBLOCK_ENABLED] = enabled }
     }
@@ -170,6 +179,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setBackgroundPlay(enabled: Boolean) {
         context.streamForgeDataStore.edit { it[Keys.BACKGROUND_PLAY] = enabled }
+    }
+
+    suspend fun setUseExternalPlayer(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.USE_EXTERNAL_PLAYER] = enabled }
     }
 
     suspend fun setBlockShorts(enabled: Boolean) {
@@ -351,7 +364,9 @@ class PreferencesStore(private val context: Context) {
             .put("hideCommentsEnabled", p.hideCommentsEnabled)
             .put("disableAutoplay", p.disableAutoplay)
             .put("backgroundPlayEnabled", p.backgroundPlayEnabled)
+            .put("useExternalPlayer", p.useExternalPlayer)
             .put("pipEnabled", p.pipEnabled)
+            .put("pipSeekSeconds", p.pipSeekSeconds)
             .put("offlineModeEnabled", p.offlineModeEnabled)
             .put("autoOfflineDownloadEnabled", p.autoOfflineDownloadEnabled)
             .put("autoDownloadQuality", p.autoDownloadQuality.name)
@@ -391,7 +406,12 @@ class PreferencesStore(private val context: Context) {
             if (o.has("hideCommentsEnabled")) prefs[Keys.HIDE_COMMENTS] = o.optBoolean("hideCommentsEnabled", false)
             if (o.has("disableAutoplay")) prefs[Keys.DISABLE_AUTOPLAY] = o.optBoolean("disableAutoplay", true)
             if (o.has("backgroundPlayEnabled")) prefs[Keys.BACKGROUND_PLAY] = o.optBoolean("backgroundPlayEnabled", true)
+            if (o.has("useExternalPlayer")) prefs[Keys.USE_EXTERNAL_PLAYER] = o.optBoolean("useExternalPlayer", true)
             if (o.has("pipEnabled")) prefs[Keys.PIP_ENABLED] = o.optBoolean("pipEnabled", true)
+            if (o.has("pipSeekSeconds")) {
+                val v = o.optInt("pipSeekSeconds", 10)
+                prefs[Keys.PIP_SEEK_SECONDS] = if (v in listOf(5, 10, 15)) v else 10
+            }
             if (o.has("offlineModeEnabled")) prefs[Keys.OFFLINE_MODE] = o.optBoolean("offlineModeEnabled", false)
             if (o.has("autoOfflineDownloadEnabled")) prefs[Keys.AUTO_OFFLINE_DOWNLOAD] = o.optBoolean("autoOfflineDownloadEnabled", false)
             if (o.has("autoDownloadQuality")) {
