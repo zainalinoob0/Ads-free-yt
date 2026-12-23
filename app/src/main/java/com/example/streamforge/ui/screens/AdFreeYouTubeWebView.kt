@@ -80,6 +80,100 @@ import com.example.streamforge.ui.components.BackgroundWebView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.lang.ref.WeakReference
+
+/**
+ * Lifecycle-independent bridge so PiP RemoteActions, onPause/onStop, and onUserLeaveHint
+ * execute directly on the active WebView even while Compose is paused in PiP/background.
+ */
+object ActiveWebViewController {
+    @Volatile
+    private var videoWebViewRef: WeakReference<BackgroundWebView>? = null
+    @Volatile
+    private var musicWebViewRef: WeakReference<BackgroundWebView>? = null
+    @Volatile
+    private var onDirectPlaybackCallback: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)? = null
+
+    fun register(isMusicMode: Boolean, webView: BackgroundWebView) {
+        if (isMusicMode) musicWebViewRef = WeakReference(webView)
+        else videoWebViewRef = WeakReference(webView)
+    }
+
+    fun unregister(isMusicMode: Boolean, webView: BackgroundWebView) {
+        if (isMusicMode && musicWebViewRef?.get() === webView) musicWebViewRef = null
+        else if (!isMusicMode && videoWebViewRef?.get() === webView) videoWebViewRef = null
+    }
+
+    fun setDirectPlaybackListener(
+        listener: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)?,
+    ) {
+        onDirectPlaybackCallback = listener
+    }
+
+    fun notifyPlayback(playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) {
+        onDirectPlaybackCallback?.invoke(playing, isWatchOrShort, isShort)
+    }
+
+    private fun target(isMusicTab: Boolean): BackgroundWebView? =
+        (if (isMusicTab) musicWebViewRef?.get() else videoWebViewRef?.get())
+            ?: videoWebViewRef?.get()
+            ?: musicWebViewRef?.get()
+
+    fun setPipActive(isMusicTab: Boolean, active: Boolean) {
+        val wv = target(isMusicTab) ?: return
+        wv.inPipMode = active
+        wv.post {
+            wv.resumeTimers()
+            val flag = if (active) "true" else "false"
+            wv.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode($flag);", null)
+        }
+    }
+
+    fun protectTransition(isMusicTab: Boolean, durationMs: Long = 4500L) {
+        val wv = target(isMusicTab) ?: return
+        wv.post {
+            wv.resumeTimers()
+            wv.evaluateJavascript(
+                "window.__sfBackgroundTransitionUntil = Date.now() + $durationMs; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
+                null,
+            )
+        }
+    }
+
+    fun dispatchCommand(isMusicTab: Boolean, type: WebCommandType): Boolean {
+        val wv = target(isMusicTab) ?: return false
+        wv.post {
+            wv.resumeTimers()
+            when (type) {
+                WebCommandType.BACK -> if (wv.canGoBack()) wv.goBack()
+                WebCommandType.FORWARD -> if (wv.canGoForward()) wv.goForward()
+                WebCommandType.RELOAD -> wv.reload()
+                WebCommandType.HOME -> wv.loadUrl(if (isMusicTab) YOUTUBE_MUSIC_HOME_URL else YOUTUBE_MOBILE_HOME_URL)
+                WebCommandType.PAUSE_MEDIA -> wv.evaluateJavascript(
+                    "window.__sfUserPaused = true; window.__sfAllowPauseUntil = Date.now() + 1200; document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});",
+                    null,
+                )
+                WebCommandType.TOGGLE_PLAY_PAUSE -> wv.evaluateJavascript(
+                    "if (window.__sfTogglePlayPause) { window.__sfTogglePlayPause(); } else { (function(){const v=document.querySelector('video'); if(v){ if(v.paused) v.play().catch(()=>{}); else { window.__sfAllowPauseUntil = Date.now() + 800; v.pause(); } }})(); }",
+                    null,
+                )
+                WebCommandType.NEXT_SHORT -> wv.evaluateJavascript("if (window.__sfNextShort) window.__sfNextShort();", null)
+                WebCommandType.PREV_SHORT -> wv.evaluateJavascript("if (window.__sfPrevShort) window.__sfPrevShort();", null)
+                WebCommandType.SEEK_BACK_5 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-5);", null)
+                WebCommandType.SEEK_BACK_10 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-10);", null)
+                WebCommandType.SEEK_BACK_15 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(-15);", null)
+                WebCommandType.SEEK_FORWARD_5 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(5);", null)
+                WebCommandType.SEEK_FORWARD_10 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(10);", null)
+                WebCommandType.SEEK_FORWARD_15 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(15);", null)
+                WebCommandType.RESUME_IF_ACTIVE -> wv.evaluateJavascript(
+                    "window.__sfBackgroundTransitionUntil = Date.now() + 3500; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
+                    null,
+                )
+            }
+        }
+        return true
+    }
+}
 
 const val YOUTUBE_MOBILE_HOME_URL = "https://m.youtube.com"
 const val YOUTUBE_MUSIC_HOME_URL = "https://music.youtube.com"
@@ -241,6 +335,38 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
         window.addEventListener('pagehide', blockVisEvent, true);
         window.addEventListener('blur', blockVisEvent, true);
         document.addEventListener('blur', blockVisEvent, true);
+
+        // Track genuine foreground user taps so explicit Pause works while blocking unsolicited auto-pauses
+        const markUserTouch = function() {
+          if (!window.__sfInPipMode) {
+            window.__sfLastUserTapAt = Date.now();
+          }
+        };
+        document.addEventListener('pointerdown', markUserTouch, true);
+        document.addEventListener('touchstart', markUserTouch, true);
+
+        // Guard HTMLMediaElement.prototype.pause against unsolicited minimize/PiP/focus pauses
+        try {
+          const origMediaPause = HTMLMediaElement.prototype.pause;
+          HTMLMediaElement.prototype.pause = function() {
+            if (this && this.tagName === 'VIDEO' && !this.ended) {
+              const now = Date.now();
+              const explicitlyAllowed = now < (window.__sfAllowPauseUntil || 0);
+              const recentUserTap = !window.__sfInPipMode &&
+                now >= (window.__sfBackgroundTransitionUntil || 0) &&
+                (now - (window.__sfLastUserTapAt || 0) < 1200);
+              const shouldProtect = window.__sfInPipMode ||
+                (window.__sfBackgroundPlay && now < (window.__sfBackgroundTransitionUntil || 0));
+              if (shouldProtect && !explicitlyAllowed && !recentUserTap && !window.__sfUserPaused) {
+                return;
+              }
+              if (recentUserTap && !shouldProtect) {
+                window.__sfUserPaused = true;
+              }
+            }
+            return origMediaPause.apply(this, arguments);
+          };
+        } catch (_) {}
       } else {
         if (window.__sfBlockAds && window.ytInitialPlayerResponse) {
           stripPlayerAds(window.ytInitialPlayerResponse);
@@ -635,15 +761,17 @@ private fun buildNouTubeInjectionJs(
           if (!v) return;
           if (v.paused || v.ended) {
             window.__sfUserPaused = false;
+            window.__sfAllowPauseUntil = 0;
             v.muted = false;
             if (v.volume === 0) v.volume = 1;
             v.play().catch(() => {});
           } else {
             window.__sfUserPaused = true;
+            window.__sfAllowPauseUntil = Date.now() + 900;
             v.pause();
           }
           setTimeout(reportPlayingState, 80);
-          setTimeout(reportPlayingState, 250);
+          setTimeout(reportPlayingState, 260);
         } catch (_) {}
       };
 
@@ -1116,7 +1244,7 @@ fun AdFreeYouTubeWebView(
             WebCommandType.HOME -> wv.loadUrl(homeUrl)
             WebCommandType.PAUSE_MEDIA -> {
                 wv.evaluateJavascript(
-                    "(function(){document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});})();",
+                    "window.__sfUserPaused = true; window.__sfAllowPauseUntil = Date.now() + 1200; (function(){document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});})();",
                     null,
                 )
             }
@@ -1207,6 +1335,7 @@ fun AdFreeYouTubeWebView(
         onDispose {
             if (customFullscreenView != null) exitFullscreen()
             onSaveCookies()
+            webViewRef?.let { ActiveWebViewController.unregister(isMusicMode, it) }
             webViewRef?.stopLoading()
             webViewRef?.destroy()
             webViewRef = null
@@ -1268,6 +1397,7 @@ fun AdFreeYouTubeWebView(
                                 post {
                                     isVideoPlaying = playing
                                     isLongVideoContext = isWatchOrShort && !isShort
+                                    ActiveWebViewController.notifyPlayback(playing, isWatchOrShort, isShort)
                                     onPlaybackStateChanged?.invoke(playing)
                                     onPlaybackContextChanged?.invoke(playing, isWatchOrShort, isShort)
                                 }
@@ -1420,11 +1550,13 @@ fun AdFreeYouTubeWebView(
                         }
                     }
                     webViewRef = this
+                    ActiveWebViewController.register(isMusicMode, this)
                     loadUrl(targetUrl)
                 }
             },
             update = { view ->
                 webViewRef = view
+                ActiveWebViewController.register(isMusicMode, view)
                 view.backgroundPlayEnabled = preferences.backgroundPlayEnabled
             },
             modifier = Modifier

@@ -6,4 +6,7 @@
     <string name="notification_channel_downloads_desc">Progress updates for HTTP, torrent, and plugin downloads</string>
     <string name="notification_channel_playback">Playback</string>
     <string name="notification_channel_playback_desc">Background media playback controls</string>
+    <string name="support_email">noreply.alonetube@gmail.com</string>
+    <string name="support_email_subject">AloneTube Support</string>
+    <string name="app_disclaimer">AloneTube is an independent third-party media player and browser. It is not affiliated with, endorsed by, or sponsored by YouTube, YouTube Music, or Google LLC. All trademarks, logos, and media content belong to their respective owners. Users are responsible for complying with applicable copyright laws and terms of service when streaming or saving content for personal offline use. Third-party websites and plugins are accessed at your own discretion.</string>
 </resources>

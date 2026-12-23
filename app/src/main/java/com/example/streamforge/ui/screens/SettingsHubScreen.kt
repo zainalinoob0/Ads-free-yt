@@ -38,9 +38,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CommentsDisabled
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FileDownload
@@ -98,11 +100,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
 import com.example.streamforge.model.AuthAccount
@@ -466,7 +473,7 @@ private fun SettingsRootPage(
                 SettingsNavRow(
                     icon = Icons.Filled.Info,
                     title = "About",
-                    subtitle = "Version info and data controls.",
+                    subtitle = "Version, disclaimer & support email.",
                     badge = "V1.0",
                     onClick = { onOpenPage(SettingsPage.ABOUT) },
                     testTag = "settings_row_about",
@@ -1154,6 +1161,13 @@ private fun ImportExportSubPage(
 
 @Composable
 private fun AboutSubPage(onClearHistory: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val supportEmail = stringResource(R.string.support_email)
+    val supportSubject = stringResource(R.string.support_email_subject)
+    val disclaimerText = stringResource(R.string.app_disclaimer)
+    var copiedFeedback by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1165,10 +1179,83 @@ private fun AboutSubPage(onClearHistory: () -> Unit) {
                     Text("AloneTube v1.0", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Fast ad-free YouTube & YouTube Music player with background play, Picture-in-Picture, play-time touch lock, max quality up to 8K, offline downloads, RSS subscriptions, Media3 ExoPlayer, sequential WebSeed torrent streaming, safe .sfplugin support, and Keystore-encrypted multi-account management.",
+                        "Fast ad-free YouTube & YouTube Music player with background play, Picture-in-Picture controls, play-time touch lock, max quality up to 8K, offline downloads, RSS subscriptions, Media3 ExoPlayer, sequential WebSeed torrent streaming, safe .sfplugin support, and Keystore-encrypted multi-account management.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+        item {
+            SettingsGroup(label = "DISCLAIMER") {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = disclaimerText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        item {
+            SettingsGroup(label = "SUPPORT") {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        IconBadge(Icons.Filled.Email)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Support Email", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = supportEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SENDTO).apply {
+                                    data = android.net.Uri.parse("mailto:$supportEmail")
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, supportSubject)
+                                }
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    clipboard.setText(AnnotatedString(supportEmail))
+                                    copiedFeedback = true
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("about_email_support_btn"),
+                        ) {
+                            Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Email Us", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(supportEmail))
+                                copiedFeedback = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("about_copy_email_btn"),
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (copiedFeedback) "Copied!" else "Copy Email", maxLines = 1)
+                        }
+                    }
                 }
             }
         }

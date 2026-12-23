@@ -117,6 +117,7 @@ import com.example.streamforge.ui.StreamForgeViewModel
 import com.example.streamforge.ui.YouTubeMode
 import com.example.streamforge.ui.components.CustomDownloadDialog
 import com.example.streamforge.ui.screens.AccountsManagerSheet
+import com.example.streamforge.ui.screens.ActiveWebViewController
 import com.example.streamforge.ui.screens.AdFreeYouTubeWebView
 import com.example.streamforge.ui.screens.FeedsScreen
 import com.example.streamforge.ui.screens.HubScreen
@@ -148,21 +149,28 @@ class MainActivity : ComponentActivity() {
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
             val step = viewModel.preferences.value.pipSeekSeconds
+            val dispatch = { cmd: WebCommandType ->
+                if (!ActiveWebViewController.dispatchCommand(isMusic, cmd)) {
+                    viewModel.sendWebCommand(cmd)
+                }
+            }
             when (intent?.action) {
                 ACTION_PIP_TOGGLE_PLAY -> {
-                    viewModel.sendWebCommand(WebCommandType.TOGGLE_PLAY_PAUSE)
-                    window?.decorView?.postDelayed({ syncPipParams() }, 250L)
+                    dispatch(WebCommandType.TOGGLE_PLAY_PAUSE)
+                    window?.decorView?.postDelayed({ syncPipParams() }, 200L)
+                    window?.decorView?.postDelayed({ syncPipParams() }, 500L)
                 }
-                ACTION_PIP_PREV_SHORT -> viewModel.sendWebCommand(WebCommandType.PREV_SHORT)
-                ACTION_PIP_NEXT_SHORT -> viewModel.sendWebCommand(WebCommandType.NEXT_SHORT)
+                ACTION_PIP_PREV_SHORT -> dispatch(WebCommandType.PREV_SHORT)
+                ACTION_PIP_NEXT_SHORT -> dispatch(WebCommandType.NEXT_SHORT)
                 ACTION_PIP_SEEK_BACK -> {
                     val cmd = when (step) {
                         5 -> WebCommandType.SEEK_BACK_5
                         15 -> WebCommandType.SEEK_BACK_15
                         else -> WebCommandType.SEEK_BACK_10
                     }
-                    viewModel.sendWebCommand(cmd)
+                    dispatch(cmd)
                 }
                 ACTION_PIP_SEEK_FORWARD -> {
                     val cmd = when (step) {
@@ -170,7 +178,7 @@ class MainActivity : ComponentActivity() {
                         15 -> WebCommandType.SEEK_FORWARD_15
                         else -> WebCommandType.SEEK_FORWARD_10
                     }
-                    viewModel.sendWebCommand(cmd)
+                    dispatch(cmd)
                 }
             }
         }
@@ -191,6 +199,11 @@ class MainActivity : ComponentActivity() {
         ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         pipReceiverRegistered = true
 
+        ActiveWebViewController.setDirectPlaybackListener { playing, isWatchOrShort, isShort ->
+            viewModel.setMediaPlaying(playing, isWatchOrShort, isShort)
+            syncPipParams()
+        }
+
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             StreamForgeTheme(darkTheme = prefs.darkTheme) {
@@ -206,6 +219,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        ActiveWebViewController.setDirectPlaybackListener(null)
         if (pipReceiverRegistered) {
             runCatching { unregisterReceiver(pipActionReceiver) }
             pipReceiverRegistered = false
@@ -323,10 +337,12 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         val prefs = viewModel.preferences.value
+        val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || canEnterPipNow() || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            listOf(80L, 280L, 650L).forEach { delayMs ->
+            ActiveWebViewController.protectTransition(isMusic, 5000L)
+            listOf(100L, 320L, 700L, 1200L).forEach { delayMs ->
                 window?.decorView?.postDelayed({
-                    viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+                    ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
                 }, delayMs)
             }
         }
@@ -335,16 +351,22 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         val prefs = viewModel.preferences.value
+        val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+            ActiveWebViewController.protectTransition(isMusic, 4000L)
+            ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
             window?.decorView?.postDelayed({
-                viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
-            }, 300L)
+                ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
+            }, 350L)
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
+        if (canEnterPipNow() || (viewModel.preferences.value.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
+            ActiveWebViewController.protectTransition(isMusic, 5000L)
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPip && canEnterPipNow()) {
             enterAppPip()
         }
@@ -356,14 +378,16 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
+        val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
+        ActiveWebViewController.setPipActive(isMusic, isInPictureInPictureMode)
         syncImmersiveBars()
         if (isInPictureInPictureMode) {
-            // Immediately nudge WebView to keep playing and update PiP icon to Pause
-            viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+            ActiveWebViewController.protectTransition(isMusic, 5000L)
             syncPipParams()
-            listOf(180L, 520L, 1000L).forEach { delayMs ->
+            listOf(160L, 450L, 900L, 1500L).forEach { delayMs ->
                 window?.decorView?.postDelayed({
-                    viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+                    ActiveWebViewController.setPipActive(isMusic, true)
+                    ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
                     syncPipParams()
                 }, delayMs)
             }
