@@ -164,6 +164,7 @@ class DownloadManager(
         activeJobs[id]?.cancel()
         activeJobs.remove(id)
         updateItem(id) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) }
+        syncForegroundService()
     }
 
     fun resume(id: String) {
@@ -186,6 +187,7 @@ class DownloadManager(
             if (item.localPath.isNotBlank()) File(item.localPath).delete()
         }
         _downloads.update { list -> list.filterNot { it.id == id } }
+        syncForegroundService()
     }
 
     fun getDownloadsDirectory(): File = downloadsDir
@@ -321,103 +323,110 @@ class DownloadManager(
                         errorMessage = null,
                     )
                 }
+                syncForegroundService()
 
-                runCatching {
-                    val videoResult = downloadUrlToFile(
-                        itemId = initialItem.id,
-                        url = initialItem.url,
-                        preferredUa = initialItem.userAgent,
-                        etag = initialItem.etag,
-                        outFile = partFile,
-                        reportProgress = true,
-                    )
+                try {
+                    runCatching {
+                        val videoResult = downloadUrlToFile(
+                            itemId = initialItem.id,
+                            url = initialItem.url,
+                            preferredUa = initialItem.userAgent,
+                            etag = initialItem.etag,
+                            outFile = partFile,
+                            reportProgress = true,
+                        )
 
-                    if (needsMux) {
-                        val audioUrl = initialItem.audioUrl!!
-                        val muxAttempt = runCatching {
-                            audioPartFile.delete()
-                            downloadUrlToFile(
-                                itemId = initialItem.id,
-                                url = audioUrl,
-                                preferredUa = initialItem.audioUserAgent ?: initialItem.userAgent,
-                                etag = null,
-                                outFile = audioPartFile,
-                                reportProgress = false,
-                            )
-                            val isWebm = finalFile.extension.equals("webm", ignoreCase = true)
-                            MediaMuxerHelper.muxVideoAndAudio(
-                                videoFile = partFile,
-                                audioFile = audioPartFile,
-                                outputFile = finalFile,
-                                isWebm = isWebm,
-                            ).getOrThrow()
-                        }
-                        if (muxAttempt.isSuccess) {
-                            partFile.delete()
-                            audioPartFile.delete()
-                        } else {
-                            audioPartFile.delete()
-                            val fallbackUrl = initialItem.fallbackMuxedUrl
-                            if (!fallbackUrl.isNullOrBlank() && SourceDetector.isSafeWebUrl(fallbackUrl)) {
-                                partFile.delete()
+                        if (needsMux) {
+                            val audioUrl = initialItem.audioUrl!!
+                            val muxAttempt = runCatching {
+                                audioPartFile.delete()
                                 downloadUrlToFile(
                                     itemId = initialItem.id,
-                                    url = fallbackUrl,
-                                    preferredUa = initialItem.userAgent,
+                                    url = audioUrl,
+                                    preferredUa = initialItem.audioUserAgent ?: initialItem.userAgent,
                                     etag = null,
-                                    outFile = partFile,
-                                    reportProgress = true,
+                                    outFile = audioPartFile,
+                                    reportProgress = false,
                                 )
-                                if (finalFile.exists()) finalFile.delete()
-                                partFile.renameTo(finalFile)
+                                val isWebm = finalFile.extension.equals("webm", ignoreCase = true)
+                                MediaMuxerHelper.muxVideoAndAudio(
+                                    videoFile = partFile,
+                                    audioFile = audioPartFile,
+                                    outputFile = finalFile,
+                                    isWebm = isWebm,
+                                ).getOrThrow()
+                            }
+                            if (muxAttempt.isSuccess) {
+                                partFile.delete()
+                                audioPartFile.delete()
                             } else {
-                                throw muxAttempt.exceptionOrNull()
-                                    ?: IllegalStateException("Could not combine video and audio tracks")
+                                audioPartFile.delete()
+                                val fallbackUrl = initialItem.fallbackMuxedUrl
+                                if (!fallbackUrl.isNullOrBlank() && SourceDetector.isSafeWebUrl(fallbackUrl)) {
+                                    partFile.delete()
+                                    downloadUrlToFile(
+                                        itemId = initialItem.id,
+                                        url = fallbackUrl,
+                                        preferredUa = initialItem.userAgent,
+                                        etag = null,
+                                        outFile = partFile,
+                                        reportProgress = true,
+                                    )
+                                    if (finalFile.exists()) finalFile.delete()
+                                    partFile.renameTo(finalFile)
+                                } else {
+                                    throw muxAttempt.exceptionOrNull()
+                                        ?: IllegalStateException("Could not combine video and audio tracks")
+                                }
+                            }
+                        } else {
+                            if (finalFile.exists()) finalFile.delete()
+                            partFile.renameTo(finalFile)
+                        }
+
+                        // Copy to custom user-selected SAF folder if provided
+                        var safCopyWarning: String? = null
+                        initialItem.safTreeUri?.let { treeUriStr ->
+                            val copied = copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
+                            if (!copied) {
+                                safCopyWarning = "Saved in app storage (grant Custom Folder access again to mirror externally)"
                             }
                         }
-                    } else {
-                        if (finalFile.exists()) finalFile.delete()
-                        partFile.renameTo(finalFile)
-                    }
 
-                    // Copy to custom user-selected SAF folder if provided
-                    var safCopyWarning: String? = null
-                    initialItem.safTreeUri?.let { treeUriStr ->
-                        val copied = copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
-                        if (!copied) {
-                            safCopyWarning = "Saved in app storage (grant Custom Folder access again to mirror externally)"
+                        val finalSize = finalFile.length()
+                        val finished = updateAndGet(initialItem.id) {
+                            it.copy(
+                                status = DownloadStatus.COMPLETED,
+                                downloadedBytes = finalSize,
+                                totalBytes = maxOf(videoResult.totalBytes, finalSize),
+                                speedBytesPerSec = 0L,
+                                errorMessage = safCopyWarning,
+                            )
                         }
+                        if (finished != null) {
+                            saveMeta(finished)
+                            postNotification(finished)
+                        }
+                    }.onFailure { err ->
+                        audioPartFile.delete()
+                        val failed = updateAndGet(initialItem.id) {
+                            if (it.status == DownloadStatus.PAUSED) it
+                            else it.copy(
+                                status = DownloadStatus.FAILED,
+                                speedBytesPerSec = 0L,
+                                errorMessage = err.localizedMessage ?: "Download failed",
+                            )
+                        }
+                        if (failed != null) saveMeta(failed)
                     }
-
-                    val finalSize = finalFile.length()
-                    val finished = updateAndGet(initialItem.id) {
-                        it.copy(
-                            status = DownloadStatus.COMPLETED,
-                            downloadedBytes = finalSize,
-                            totalBytes = maxOf(videoResult.totalBytes, finalSize),
-                            speedBytesPerSec = 0L,
-                            errorMessage = safCopyWarning,
-                        )
-                    }
-                    if (finished != null) {
-                        saveMeta(finished)
-                        postNotification(finished)
-                    }
-                }.onFailure { err ->
-                    audioPartFile.delete()
-                    val failed = updateAndGet(initialItem.id) {
-                        if (it.status == DownloadStatus.PAUSED) it
-                        else it.copy(
-                            status = DownloadStatus.FAILED,
-                            speedBytesPerSec = 0L,
-                            errorMessage = err.localizedMessage ?: "Download failed",
-                        )
-                    }
-                    if (failed != null) saveMeta(failed)
+                } finally {
+                    activeJobs.remove(initialItem.id)
+                    syncForegroundService()
                 }
             }
         }
         activeJobs[initialItem.id] = job
+        syncForegroundService()
     }
 
     private data class HttpFileResult(val totalBytes: Long)
@@ -453,14 +462,18 @@ class DownloadManager(
                 etag?.let { reqBuilder.header("If-Range", it) }
             }
             val res = httpClient.newCall(reqBuilder.build()).execute()
-            if (res.isSuccessful || res.code == 206) {
+            val code = res.code
+            if (res.isSuccessful || code == 206) {
                 activeRes = res
                 break
             } else {
-                lastErr = "HTTP ${res.code} ${res.message}"
-                val code = res.code
+                lastErr = if (code == 403) {
+                    "HTTP 403 Forbidden — access restricted by server"
+                } else {
+                    "HTTP $code ${res.message}"
+                }
                 res.close()
-                if (code != 403 && code != 416) {
+                if (code != 416) {
                     error(lastErr)
                 }
             }
@@ -524,6 +537,7 @@ class DownloadManager(
                                 if (updated != null) {
                                     saveMeta(updated)
                                     postNotification(updated)
+                                    syncForegroundService()
                                 }
                             }
                         }
@@ -729,5 +743,24 @@ class DownloadManager(
         runCatching {
             NotificationManagerCompat.from(context).notify(item.id.hashCode(), builder.build())
         }
+    }
+
+    private fun syncForegroundService() {
+        val active = _downloads.value.filter {
+            it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING
+        }
+        if (active.isEmpty()) {
+            DownloadForegroundService.sync(context, 0, -1, "")
+            return
+        }
+        val knownTotal = active.filter { it.totalBytes > 0L }
+        val overallProgress = if (knownTotal.isNotEmpty()) {
+            val total = knownTotal.sumOf { it.totalBytes }
+            val done = knownTotal.sumOf { it.downloadedBytes.coerceAtMost(it.totalBytes) }
+            if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+        } else -1
+        val title = active.firstOrNull { it.status == DownloadStatus.DOWNLOADING }?.title
+            ?: active.firstOrNull()?.title.orEmpty()
+        DownloadForegroundService.sync(context, active.size, overallProgress, title)
     }
 }

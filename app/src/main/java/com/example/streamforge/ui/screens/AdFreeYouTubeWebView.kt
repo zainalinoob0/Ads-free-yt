@@ -131,12 +131,12 @@ object ActiveWebViewController {
         }
     }
 
-    fun protectTransition(isMusicTab: Boolean, durationMs: Long = 2500L) {
+    fun protectTransition(isMusicTab: Boolean, durationMs: Long = 1800L) {
         val wv = target(isMusicTab) ?: return
         wv.post {
             wv.resumeTimers()
             wv.evaluateJavascript(
-                "if (!window.__sfUserPaused) { window.__sfBackgroundTransitionUntil = Date.now() + $durationMs; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying(); }",
+                "if (!window.__sfUserPaused && window.__sfWasPlayingBeforeFs) { window.__sfBackgroundTransitionUntil = Date.now() + $durationMs; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying(); }",
                 null,
             )
         }
@@ -144,9 +144,10 @@ object ActiveWebViewController {
 
     fun clearTransitionGuard(isMusicTab: Boolean) {
         val wv = target(isMusicTab) ?: return
+        wv.inPipMode = false
         wv.post {
             wv.evaluateJavascript(
-                "window.__sfBackgroundTransitionUntil = 0;",
+                "window.__sfInPipMode = false; window.__sfBackgroundTransitionUntil = 0;",
                 null,
             )
         }
@@ -162,11 +163,11 @@ object ActiveWebViewController {
                 WebCommandType.RELOAD -> wv.reload()
                 WebCommandType.HOME -> wv.loadUrl(if (isMusicTab) YOUTUBE_MUSIC_HOME_URL else YOUTUBE_MOBILE_HOME_URL)
                 WebCommandType.PAUSE_MEDIA -> wv.evaluateJavascript(
-                    "window.__sfUserPaused = true; window.__sfAllowPauseUntil = Date.now() + 1200; document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();}catch(_){}});",
+                    "window.__sfUserPaused = true; window.__sfAllowPauseUntil = Date.now() + 2000; window.__sfBackgroundTransitionUntil = 0; (function(){const p=window.__sfOrigMediaPause; document.querySelectorAll('video,audio').forEach(m=>{try{ if(p) p.call(m); else m.pause(); }catch(_){}});})();",
                     null,
                 )
                 WebCommandType.TOGGLE_PLAY_PAUSE -> wv.evaluateJavascript(
-                    "if (window.__sfTogglePlayPause) { window.__sfTogglePlayPause(); } else { (function(){const v=document.querySelector('video'); if(v){ if(v.paused) v.play().catch(()=>{}); else { window.__sfAllowPauseUntil = Date.now() + 800; v.pause(); } }})(); }",
+                    "if (window.__sfTogglePlayPause) { window.__sfTogglePlayPause(); } else { (function(){const v=document.querySelector('video'); if(v){ if(v.paused) v.play().catch(()=>{}); else { window.__sfUserPaused = true; window.__sfAllowPauseUntil = Date.now() + 2000; const p=window.__sfOrigMediaPause; if(p) p.call(v); else v.pause(); } }})(); }",
                     null,
                 )
                 WebCommandType.NEXT_SHORT -> wv.evaluateJavascript("if (window.__sfNextShort) window.__sfNextShort();", null)
@@ -178,7 +179,7 @@ object ActiveWebViewController {
                 WebCommandType.SEEK_FORWARD_10 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(10);", null)
                 WebCommandType.SEEK_FORWARD_15 -> wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(15);", null)
                 WebCommandType.RESUME_IF_ACTIVE -> wv.evaluateJavascript(
-                    "window.__sfBackgroundTransitionUntil = Date.now() + 3500; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
+                    "if (!window.__sfUserPaused && window.__sfWasPlayingBeforeFs) { window.__sfBackgroundTransitionUntil = Date.now() + 2200; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying(); }",
                     null,
                 )
                 WebCommandType.SCAN_RECOMMENDED -> wv.evaluateJavascript(
@@ -188,6 +189,55 @@ object ActiveWebViewController {
             }
         }
         return true
+    }
+}
+
+/**
+ * Hosts HTML5 fullscreen custom views directly inside the Activity window (instead of a
+ * secondary Dialog) so Picture-in-Picture always captures live video and immersive system
+ * bar hiding works reliably on all devices.
+ */
+object FullscreenOverlayHost {
+    var activeView by mutableStateOf<View?>(null)
+        private set
+    var isLocked by mutableStateOf(false)
+    var showUnlockPill by mutableStateOf(true)
+    var unlockRevealCounter by mutableIntStateOf(0)
+    var isVideoPlaying by mutableStateOf(false)
+    var isLongVideoContext by mutableStateOf(false)
+    var isShortUrl by mutableStateOf(false)
+    private var exitCallback: (() -> Unit)? = null
+
+    val isActive: Boolean
+        get() = activeView != null
+
+    fun show(
+        view: View,
+        isLongVideo: Boolean,
+        isShort: Boolean,
+        playing: Boolean,
+        onExit: () -> Unit,
+    ) {
+        activeView = view
+        isLocked = false
+        showUnlockPill = true
+        isLongVideoContext = isLongVideo
+        isShortUrl = isShort
+        isVideoPlaying = playing
+        exitCallback = onExit
+    }
+
+    fun clear() {
+        activeView = null
+        isLocked = false
+        showUnlockPill = true
+        exitCallback = null
+    }
+
+    fun requestExit() {
+        val cb = exitCallback
+        clear()
+        cb?.invoke()
     }
 }
 
@@ -317,6 +367,14 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
           const origVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') ||
             Object.getOwnPropertyDescriptor(document, 'visibilityState');
 
+          window.__sfOrigDocHidden = function() {
+            try {
+              return origHiddenDesc && origHiddenDesc.get ? !!origHiddenDesc.get.call(document) : false;
+            } catch (_) {
+              return false;
+            }
+          };
+
           Object.defineProperty(document, 'hidden', {
             configurable: true,
             get() {
@@ -353,16 +411,25 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
         window.addEventListener('blur', blockVisEvent, true);
         document.addEventListener('blur', blockVisEvent, true);
 
-        // Track genuine foreground user taps so explicit Pause works while blocking unsolicited auto-pauses
+        // Track genuine user interactions so Pause ALWAYS works immediately in foreground
+        // while still blocking unsolicited pauses caused strictly by minimize/PiP/screen-off.
         const markUserTouch = function() {
-          if (!window.__sfInPipMode) {
-            window.__sfLastUserTapAt = Date.now();
-          }
+          window.__sfLastUserTapAt = Date.now();
         };
         document.addEventListener('pointerdown', markUserTouch, true);
         document.addEventListener('touchstart', markUserTouch, true);
+        document.addEventListener('click', markUserTouch, true);
+        document.addEventListener('keydown', function(e) {
+          if (!e) return;
+          const k = e.key || '';
+          if (k === ' ' || k === 'k' || k === 'K' || k === 'MediaPlayPause' || k === 'MediaPause') {
+            window.__sfLastUserTapAt = Date.now();
+            window.__sfAllowPauseUntil = Date.now() + 800;
+          }
+        }, true);
 
-        // Guard HTMLMediaElement.prototype.pause against unsolicited minimize/PiP/focus pauses
+        // Guard HTMLMediaElement.prototype.pause ONLY against unsolicited background/PiP auto-pauses.
+        // Never block a pause when the page is visible in the foreground or right after a user tap.
         try {
           const origMediaPause = HTMLMediaElement.prototype.pause;
           window.__sfOrigMediaPause = origMediaPause;
@@ -370,14 +437,17 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
             if (this && this.tagName === 'VIDEO' && !this.ended) {
               const now = Date.now();
               const explicitlyAllowed = now < (window.__sfAllowPauseUntil || 0);
-              const recentUserTap = !window.__sfInPipMode && (now - (window.__sfLastUserTapAt || 0) < 2000);
-              const shouldProtect = window.__sfInPipMode ||
-                (window.__sfBackgroundPlay && now < (window.__sfBackgroundTransitionUntil || 0));
-              if (shouldProtect && !explicitlyAllowed && !recentUserTap && !window.__sfUserPaused) {
+              const recentUserTap = (now - (window.__sfLastUserTapAt || 0)) < 1200;
+              const docHidden = typeof window.__sfOrigDocHidden === 'function' ? window.__sfOrigDocHidden() : false;
+              const inTransition = now < (window.__sfBackgroundTransitionUntil || 0);
+              const shouldProtect = !explicitlyAllowed && !recentUserTap && !window.__sfUserPaused &&
+                (window.__sfInPipMode || (window.__sfBackgroundPlay && (docHidden || inTransition)));
+              if (shouldProtect) {
                 return;
               }
-              if (recentUserTap) {
+              if (recentUserTap || explicitlyAllowed) {
                 window.__sfUserPaused = true;
+                window.__sfBackgroundTransitionUntil = 0;
               }
             }
             return origMediaPause.apply(this, arguments);
@@ -426,34 +496,75 @@ private fun buildNouTubeInjectionJs(
           opacity: 0 !important;
           pointer-events: none !important;
         }
-        body.sf-watch-mode ytm-mobile-topbar-renderer,
+        /* Hide only bottom pivot bar on watch pages; keep topbar intact so no empty top/middle gap appears */
         body.sf-watch-mode ytm-pivot-bar-renderer {
           display: none !important;
         }
-        body.sf-watch-mode #player-container-id {
-          top: 0 !important;
-        }
+        /* Safe PiP CSS: never hide ancestors with :not(:has(video)) and never paint black behind/over the video surface */
         body.sf-pip-mode,
         html.sf-pip-mode {
           overflow: hidden !important;
+          margin: 0 !important;
+          padding: 0 !important;
           background: #000000 !important;
         }
-        body.sf-pip-mode *:not(:has(video)):not(video) {
-          visibility: hidden !important;
+        body.sf-pip-mode ytm-mobile-topbar-renderer,
+        body.sf-pip-mode ytm-pivot-bar-renderer,
+        body.sf-pip-mode ytm-single-column-watch-next-results-renderer,
+        body.sf-pip-mode ytm-item-section-renderer,
+        body.sf-pip-mode ytm-watch-metadata,
+        body.sf-pip-mode ytm-engagement-panel-section-list-renderer,
+        body.sf-pip-mode #comments,
+        body.sf-pip-mode #related,
+        body.sf-pip-mode .watch-below-the-player,
+        body.sf-pip-mode .player-controls-content,
+        body.sf-pip-mode .player-controls-background,
+        body.sf-pip-mode .player-controls-middle,
+        body.sf-pip-mode .player-controls-bottom,
+        body.sf-pip-mode .ytp-chrome-top,
+        body.sf-pip-mode .ytp-chrome-bottom,
+        body.sf-pip-mode .ytp-gradient-top,
+        body.sf-pip-mode .ytp-gradient-bottom,
+        body.sf-pip-mode ytm-custom-control,
+        body.sf-pip-mode ytm-reel-player-overlay-renderer {
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
+        body.sf-pip-mode #player-container-id,
+        body.sf-pip-mode .player-container,
+        body.sf-pip-mode #movie_player,
+        body.sf-pip-mode .html5-video-player,
+        body.sf-pip-mode .html5-video-container {
+          position: fixed !important;
+          top: 0 !important;
+          left: 0 !important;
+          right: 0 !important;
+          bottom: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: 100vw !important;
+          max-height: 100vh !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          transform: none !important;
+          z-index: 99999 !important;
+          background: transparent !important;
         }
         body.sf-pip-mode video {
           visibility: visible !important;
+          opacity: 1 !important;
           position: fixed !important;
-          inset: 0 !important;
           top: 0 !important;
           left: 0 !important;
           width: 100vw !important;
           height: 100vh !important;
           max-width: 100vw !important;
           max-height: 100vh !important;
+          margin: 0 !important;
+          padding: 0 !important;
           object-fit: contain !important;
-          background: #000000 !important;
-          z-index: 2147483647 !important;
+          background: transparent !important;
+          z-index: 100000 !important;
         }
         body.sf-pip-mode.sf-pip-short video {
           object-fit: cover !important;
@@ -781,6 +892,7 @@ private fun buildNouTubeInjectionJs(
 
       window.__sfTogglePlayPause = function() {
         try {
+          const videos = Array.from(document.querySelectorAll('video'));
           const v = getActiveVideo();
           if (!v) return;
           const path = location.pathname || '';
@@ -798,14 +910,16 @@ private fun buildNouTubeInjectionJs(
             nowPlaying = true;
           } else {
             window.__sfUserPaused = true;
-            window.__sfAllowPauseUntil = Date.now() + 1200;
+            window.__sfAllowPauseUntil = Date.now() + 2000;
             window.__sfBackgroundTransitionUntil = 0;
             window.__sfLastActiveVideo = v;
-            if (typeof window.__sfOrigMediaPause === 'function') {
-              window.__sfOrigMediaPause.call(v);
-            } else {
-              v.pause();
-            }
+            const origP = window.__sfOrigMediaPause;
+            videos.forEach(m => {
+              try {
+                if (typeof origP === 'function') origP.call(m);
+                else m.pause();
+              } catch (_) {}
+            });
             nowPlaying = false;
           }
           window.__sfLastPlayingKey = nowPlaying + '|' + isWatchOrShort + '|' + isShort;
@@ -1022,13 +1136,16 @@ private fun buildNouTubeInjectionJs(
           try {
             const target = e && e.target;
             const now = Date.now();
-            const recentUserTap = !window.__sfInPipMode && (now - (window.__sfLastUserTapAt || 0) < 2000);
-            if (recentUserTap) {
+            const recentUserTap = (now - (window.__sfLastUserTapAt || 0)) < 1200;
+            const docHidden = typeof window.__sfOrigDocHidden === 'function' ? window.__sfOrigDocHidden() : false;
+            if (recentUserTap || (!docHidden && !window.__sfInPipMode && now >= (window.__sfBackgroundTransitionUntil || 0))) {
               window.__sfUserPaused = true;
             }
-            const guardActive = (window.__sfInPipMode || now < (window.__sfBackgroundTransitionUntil || 0)) && !window.__sfUserPaused && now >= (window.__sfAllowPauseUntil || 0);
+            const guardActive = !window.__sfUserPaused &&
+              now >= (window.__sfAllowPauseUntil || 0) &&
+              (window.__sfInPipMode || (window.__sfBackgroundPlay && (docHidden || now < (window.__sfBackgroundTransitionUntil || 0))));
             if (guardActive && target && target.tagName === 'VIDEO' && !target.ended && window.__sfWasPlayingBeforeFs) {
-              [60, 220, 520].forEach(ms => {
+              [80, 260, 560].forEach(ms => {
                 setTimeout(() => {
                   if (!window.__sfUserPaused && target.paused && !target.ended) {
                     target.play().catch(() => {});
@@ -1075,7 +1192,7 @@ private fun buildNouTubeInjectionJs(
                 if (isFinite(video.duration) && video.duration > 0.25 && video.currentTime < video.duration - 0.15) {
                   video.currentTime = video.duration - 0.1;
                 }
-                video.play().catch(() => {});
+                if (!window.__sfUserPaused) video.play().catch(() => {});
               } else if (adWasMuted && video) {
                 adWasMuted = false;
                 video.muted = false;
@@ -1132,33 +1249,35 @@ fun hideSystemBarsForImmersive(window: Window) {
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         window.attributes = lp
     }
-    window.addFlags(
-        WindowManager.LayoutParams.FLAG_FULLSCREEN or
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-    )
-    WindowInsetsControllerCompat(window, window.decorView).apply {
-        hide(WindowInsetsCompat.Type.systemBars())
-        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    } else {
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            )
     }
-    window.decorView.systemUiVisibility = (
-        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            or View.SYSTEM_UI_FLAG_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-        )
 }
 
 @Suppress("DEPRECATION")
 fun showSystemBarsAfterImmersive(window: Window) {
-    window.clearFlags(
-        WindowManager.LayoutParams.FLAG_FULLSCREEN or
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-    )
-    WindowInsetsControllerCompat(window, window.decorView)
-        .show(WindowInsetsCompat.Type.systemBars())
-    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        WindowCompat.getInsetsController(window, window.decorView)
+            .show(WindowInsetsCompat.Type.systemBars())
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -1192,43 +1311,58 @@ fun AdFreeYouTubeWebView(
     var loadProgress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
 
-    // Full-screen HTML5 custom view & long-video-only lock state
+    // Full-screen HTML5 custom view hosted in Activity window via FullscreenOverlayHost
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var previousOrientation by remember { mutableIntStateOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
     var isVideoPlaying by remember { mutableStateOf(false) }
     var isLongVideoContext by remember { mutableStateOf(false) }
-    var fullscreenLocked by remember { mutableStateOf(false) }
-    var showFullscreenUnlockPill by remember { mutableStateOf(true) }
-    var unlockRevealCounter by remember { mutableIntStateOf(0) }
     var lastDesktopSite by remember { mutableStateOf(preferences.desktopSite) }
     var lastReloadToken by remember { mutableIntStateOf(reloadToken) }
     var lastRequestedUrl by remember { mutableStateOf(targetUrl) }
+    var lastVideoId by remember { mutableStateOf("") }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(fullscreenLocked, unlockRevealCounter) {
-        if (fullscreenLocked && showFullscreenUnlockPill) {
-            delay(3500L)
-            showFullscreenUnlockPill = false
+    fun extractVideoId(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        return runCatching {
+            val uri = Uri.parse(url)
+            val path = uri.path.orEmpty()
+            if (path.startsWith("/shorts/")) {
+                path.removePrefix("/shorts/").substringBefore('/')
+            } else {
+                uri.getQueryParameter("v").orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
+    fun resetUserPausedIfNewVideo(url: String?, view: WebView?) {
+        val vid = extractVideoId(url)
+        if (vid.isNotEmpty() && vid != lastVideoId) {
+            lastVideoId = vid
+            view?.evaluateJavascript("window.__sfUserPaused = false; window.__sfAllowPauseUntil = 0;", null)
         }
     }
 
     fun exitFullscreen(restoreBars: Boolean = true) {
-        fullscreenLocked = false
-        showFullscreenUnlockPill = true
-        customFullscreenCallback?.onCustomViewHidden()
+        val callback = customFullscreenCallback
         customFullscreenView = null
         customFullscreenCallback = null
+        FullscreenOverlayHost.clear()
+        callback?.onCustomViewHidden()
         activity?.let { act ->
             act.requestedOrientation = previousOrientation
-            if (restoreBars && !isVideoPlaying) {
+            val isLandscape = act.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (restoreBars && !isLandscape) {
+                showSystemBarsAfterImmersive(act.window)
+            } else if (restoreBars && !isVideoPlaying) {
                 showSystemBarsAfterImmersive(act.window)
             }
         }
         webViewRef?.let { wv ->
-            listOf(120L, 350L, 700L).forEach { delayMs ->
+            listOf(120L, 350L).forEach { delayMs ->
                 wv.postDelayed({
-                    wv.evaluateJavascript("if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
+                    wv.evaluateJavascript("if (!window.__sfUserPaused && window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
                 }, delayMs)
             }
         }
@@ -1238,14 +1372,15 @@ fun AdFreeYouTubeWebView(
         val wv = webViewRef
         wv?.inPipMode = isInPip
         if (isInPip) {
-            if (customFullscreenView != null) {
-                exitFullscreen(restoreBars = false)
-            }
+            // Keep customFullscreenView mounted in the Activity window during PiP so the hardware
+            // video surface never detaches or flashes black. Only apply safe PiP CSS when inline.
             wv?.resumeTimers()
-            val delays = listOf(0L, 120L, 350L, 700L, 1200L)
-            delays.forEach { d ->
-                if (d > 0L) delay(d)
-                wv?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode(true);", null)
+            if (customFullscreenView == null) {
+                val delays = listOf(0L, 120L, 350L, 700L)
+                delays.forEach { d ->
+                    if (d > 0L) delay(d)
+                    wv?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode(true);", null)
+                }
             }
         } else {
             wv?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode(false);", null)
@@ -1463,6 +1598,11 @@ fun AdFreeYouTubeWebView(
                                 post {
                                     isVideoPlaying = playing
                                     isLongVideoContext = isWatchOrShort && !isShort
+                                    if (customFullscreenView != null) {
+                                        FullscreenOverlayHost.isVideoPlaying = playing
+                                        FullscreenOverlayHost.isLongVideoContext = isWatchOrShort && !isShort
+                                        FullscreenOverlayHost.isShortUrl = isShort
+                                    }
                                     ActiveWebViewController.notifyPlayback(playing, isWatchOrShort, isShort)
                                     onPlaybackStateChanged?.invoke(playing)
                                     onPlaybackContextChanged?.invoke(playing, isWatchOrShort, isShort)
@@ -1502,26 +1642,36 @@ fun AdFreeYouTubeWebView(
                                 callback?.onCustomViewHidden()
                                 return
                             }
-                            fullscreenLocked = false
-                            showFullscreenUnlockPill = true
                             val activeUrl = currentUrl.lowercase()
-                            if (activeUrl.contains("/shorts/")) {
+                            val isShort = activeUrl.contains("/shorts/")
+                            val isWatch = activeUrl.contains("/watch")
+                            if (isShort) {
                                 isLongVideoContext = false
-                            } else if (activeUrl.contains("/watch")) {
+                            } else if (isWatch) {
                                 isLongVideoContext = true
                             }
                             customFullscreenView = view
                             customFullscreenCallback = callback
+                            FullscreenOverlayHost.show(
+                                view = view,
+                                isLongVideo = isLongVideoContext && !isShort,
+                                isShort = isShort,
+                                playing = isVideoPlaying,
+                                onExit = { exitFullscreen() },
+                            )
                             activity?.let { act ->
                                 previousOrientation = act.requestedOrientation
-                                if (!activeUrl.contains("/shorts/")) {
+                                if (!isShort) {
                                     act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                 }
-                                if (act.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-                                    hideSystemBarsForImmersive(act.window)
-                                } else {
-                                    showSystemBarsAfterImmersive(act.window)
-                                }
+                                act.window.decorView.postDelayed({
+                                    val isLand = act.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                                    if (isLand && !isInPip) {
+                                        hideSystemBarsForImmersive(act.window)
+                                    } else {
+                                        showSystemBarsAfterImmersive(act.window)
+                                    }
+                                }, 80L)
                             }
                         }
 
@@ -1568,6 +1718,7 @@ fun AdFreeYouTubeWebView(
                                 lastRequestedUrl = url
                                 currentUrl = url
                                 onUrlChanged(url)
+                                resetUserPausedIfNewVideo(url, view)
                             }
                             applyEarlyShield(view, url)
                             canGoBack = view?.canGoBack() == true
@@ -1580,6 +1731,7 @@ fun AdFreeYouTubeWebView(
                                 currentUrl = url
                                 onUrlChanged(url)
                                 if (!isReload) {
+                                    resetUserPausedIfNewVideo(url, view)
                                     notifyVideoUrlIfWatch(url)
                                 }
                             }
@@ -1650,174 +1802,162 @@ fun AdFreeYouTubeWebView(
             )
         }
     }
+}
 
-    // Full-screen HTML5 video: show ONLY the Lock button when a long video is actively playing
-    val fsView = customFullscreenView
-    if (fsView != null) {
-        val showFullscreenLockButton = !fullscreenLocked &&
-            isVideoPlaying &&
-            isLongVideoContext &&
-            !currentUrl.lowercase().contains("/shorts/")
+/**
+ * Full-screen HTML5 video overlay rendered inside the Activity's own window so PiP captures
+ * live video frames without black screens and landscape immersive bars stay hidden reliably.
+ */
+@Composable
+fun ActivityFullscreenVideoOverlay(
+    isInPip: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val fsView = FullscreenOverlayHost.activeView ?: return
+    val isLocked = FullscreenOverlayHost.isLocked
+    val showUnlockPill = FullscreenOverlayHost.showUnlockPill
+    val unlockRevealCounter = FullscreenOverlayHost.unlockRevealCounter
+    val showLockButton = !isInPip &&
+        !isLocked &&
+        FullscreenOverlayHost.isVideoPlaying &&
+        FullscreenOverlayHost.isLongVideoContext &&
+        !FullscreenOverlayHost.isShortUrl
 
-        Dialog(
-            onDismissRequest = {
-                if (fullscreenLocked) {
-                    showFullscreenUnlockPill = true
-                    unlockRevealCounter += 1
-                } else {
-                    exitFullscreen()
+    LaunchedEffect(isLocked, unlockRevealCounter) {
+        if (isLocked && FullscreenOverlayHost.showUnlockPill) {
+            delay(3500L)
+            FullscreenOverlayHost.showUnlockPill = false
+        }
+    }
+
+    BackHandler(enabled = !isInPip) {
+        if (isLocked) {
+            FullscreenOverlayHost.showUnlockPill = true
+            FullscreenOverlayHost.unlockRevealCounter += 1
+        } else {
+            FullscreenOverlayHost.requestExit()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    (fsView.parent as? ViewGroup)?.removeView(fsView)
+                    addView(
+                        fsView,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
+                    )
                 }
             },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-                dismissOnBackPress = !fullscreenLocked,
-                dismissOnClickOutside = false,
-            ),
-        ) {
-            BackHandler(enabled = true) {
-                if (fullscreenLocked) {
-                    showFullscreenUnlockPill = true
-                    unlockRevealCounter += 1
-                } else {
-                    exitFullscreen()
-                }
-            }
-
-            // Hide status bar (time, battery, signal) and nav buttons ONLY in landscape fullscreen;
-            // in portrait, keep mobile bars visible!
-            val dialogHostView = LocalView.current
-            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-            DisposableEffect(dialogHostView, activity, isLandscape) {
-                val dialogWindow = (dialogHostView.parent as? DialogWindowProvider)?.window
-                val applyBars = {
-                    if (isLandscape) {
-                        dialogWindow?.let(::hideSystemBarsForImmersive)
-                        activity?.window?.let(::hideSystemBarsForImmersive)
-                    } else {
-                        dialogWindow?.let(::showSystemBarsAfterImmersive)
-                        activity?.window?.let(::showSystemBarsAfterImmersive)
-                    }
-                }
-                applyBars()
-                dialogHostView.post { applyBars() }
-                val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-                    if (hasFocus) applyBars()
-                }
-                dialogHostView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
-                onDispose {
-                    runCatching {
-                        dialogHostView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
-                    }
-                    dialogWindow?.let(::showSystemBarsAfterImmersive)
-                }
-            }
-
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            (fsView.parent as? ViewGroup)?.removeView(fsView)
-                            addView(
-                                fsView,
-                                FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                ),
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                if (fullscreenLocked) {
-                    // Touch-blocking shield sits BELOW the Unlock pill so taps on the video are blocked
-                    // while taps on "Locked • Tap to Unlock" work immediately!
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        if (event.changes.any { it.pressed && !it.previousPressed }) {
-                                            showFullscreenUnlockPill = true
-                                            unlockRevealCounter += 1
-                                        }
-                                        event.changes.forEach { it.consume() }
-                                    }
-                                }
-                            },
+            update = { container ->
+                if (container.childCount == 0 || container.getChildAt(0) !== fsView) {
+                    container.removeAllViews()
+                    (fsView.parent as? ViewGroup)?.removeView(fsView)
+                    container.addView(
+                        fsView,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        ),
                     )
-                    AnimatedVisibility(
-                        visible = showFullscreenUnlockPill,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 18.dp),
-                    ) {
-                        Surface(
-                            onClick = {
-                                fullscreenLocked = false
-                                showFullscreenUnlockPill = false
-                            },
-                            color = Color.Black.copy(alpha = 0.86f),
-                            shape = RoundedCornerShape(999.dp),
-                            tonalElevation = 6.dp,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.testTag("fullscreen_unlock_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.LockOpen,
-                                    contentDescription = "Unlock screen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    text = "Locked • Tap to Unlock",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = Color.White,
-                                )
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (!isInPip && isLocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    FullscreenOverlayHost.showUnlockPill = true
+                                    FullscreenOverlayHost.unlockRevealCounter += 1
+                                }
+                                event.changes.forEach { it.consume() }
                             }
                         }
-                    }
-                } else if (showFullscreenLockButton) {
-                    IconButton(
-                        onClick = {
-                            fullscreenLocked = true
-                            showFullscreenUnlockPill = true
-                            unlockRevealCounter += 1
-                        },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 12.dp, end = 12.dp)
-                            .testTag("fullscreen_lock_button"),
+                    },
+            )
+            AnimatedVisibility(
+                visible = showUnlockPill,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        FullscreenOverlayHost.isLocked = false
+                        FullscreenOverlayHost.showUnlockPill = false
+                    },
+                    color = Color.Black.copy(alpha = 0.86f),
+                    shape = RoundedCornerShape(999.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.testTag("fullscreen_unlock_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(
-                                    color = Color.Black.copy(alpha = 0.58f),
-                                    shape = CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "Lock screen during playback",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.LockOpen,
+                            contentDescription = "Unlock screen",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Locked • Tap to Unlock",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                        )
                     }
+                }
+            }
+        } else if (showLockButton) {
+            IconButton(
+                onClick = {
+                    FullscreenOverlayHost.isLocked = true
+                    FullscreenOverlayHost.showUnlockPill = true
+                    FullscreenOverlayHost.unlockRevealCounter += 1
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 12.dp)
+                    .testTag("fullscreen_lock_button"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(
+                            color = Color.Black.copy(alpha = 0.58f),
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Lock screen during playback",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
     }
 }
+

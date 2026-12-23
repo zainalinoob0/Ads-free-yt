@@ -198,8 +198,11 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private var sleepTimerJob: Job? = null
     private val autoQueuedVideoIds = mutableSetOf<String>()
+    private val autoOversizedVideoIds = mutableSetOf<String>()
+    private val autoUnavailableVideoIds = mutableSetOf<String>()
     private val autoResolveSemaphore = Semaphore(3)
     private var storageCapNotified = false
+    private var pendingManualSyncFeedback = false
 
     val curatedStreams: List<CuratedSampleStream> = listOf(
         CuratedSampleStream(
@@ -791,14 +794,37 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
-        var queued = 0
+        val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val enqueuedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val manualSync = pendingManualSyncFeedback
+        pendingManualSyncFeedback = false
+
+        var dispatched = 0
         for (rawUrl in urls) {
-            if (autoDownloadSingle(rawUrl, announce = false)) {
-                queued += 1
+            val started = autoDownloadSingle(
+                rawUrl = rawUrl,
+                announce = false,
+                onFinished = { didEnqueue ->
+                    if (didEnqueue) {
+                        val total = enqueuedCount.incrementAndGet()
+                        _statusBanner.value = if (total == 1) {
+                            "Started downloading 1 item"
+                        } else {
+                            "Started downloading $total items"
+                        }
+                    }
+                    if (pendingCount.decrementAndGet() == 0 && enqueuedCount.get() == 0 && manualSync) {
+                        _statusBanner.value = "No downloadable videos or Shorts found on this page right now"
+                    }
+                },
+            )
+            if (started) {
+                pendingCount.incrementAndGet()
+                dispatched += 1
             }
         }
-        if (queued > 0) {
-            _statusBanner.value = "Auto-saving $queued video/Short(s) from page"
+        if (dispatched == 0 && manualSync) {
+            _statusBanner.value = "No new items to download from this page"
         }
     }
 
@@ -824,7 +850,11 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private var wifiPausedNotified = false
 
-    private fun autoDownloadSingle(rawUrl: String, announce: Boolean): Boolean {
+    private fun autoDownloadSingle(
+        rawUrl: String,
+        announce: Boolean,
+        onFinished: ((Boolean) -> Unit)? = null,
+    ): Boolean {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
         val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
@@ -856,6 +886,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        if (vid in autoOversizedVideoIds || vid in autoUnavailableVideoIds) return false
         if (!autoQueuedVideoIds.add(vid)) return false
         if (downloadManager.hasDownloadMatching(vid)) return false
 
@@ -872,6 +903,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
                     if (isSmartCapActive && remaining < 1024L * 1024L) {
                         autoQueuedVideoIds.remove(vid)
+                        onFinished?.invoke(false)
                         return@onSuccess
                     }
 
@@ -947,7 +979,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
                             prefs.customDownloadFolderUri?.let { Uri.parse(it) }
                         } else null
-                        downloadManager.enqueue(
+                        val enqueued = downloadManager.enqueue(
                             rawUrl = chosenVideo.url,
                             title = "${prefix}_${safeStem}_${vid}.$ext",
                             safTreeUri = safUri,
@@ -964,16 +996,26 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             durationSeconds = info.durationSeconds,
                             durationText = info.durationText,
                         )
-                        if (announce) {
-                            _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
+                        if (enqueued != null) {
+                            if (announce) {
+                                _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
+                            }
+                            onFinished?.invoke(true)
+                        } else {
+                            autoUnavailableVideoIds.add(vid)
+                            onFinished?.invoke(false)
                         }
-                    } else if (isSmartCapActive) {
-                        // Video too big for remaining storage — let smaller videos/Shorts fill the budget
-                        autoQueuedVideoIds.remove(vid)
+                    } else {
+                        if (isSmartCapActive && info.formats.isNotEmpty()) {
+                            autoOversizedVideoIds.add(vid)
+                        } else {
+                            autoUnavailableVideoIds.add(vid)
+                        }
+                        onFinished?.invoke(false)
                     }
                 }.onFailure {
-                    // Allow retry on later scan if resolution temporarily failed
-                    autoQueuedVideoIds.remove(vid)
+                    autoUnavailableVideoIds.add(vid)
+                    onFinished?.invoke(false)
                 }
             }
         }
@@ -1323,6 +1365,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         autoQueuedVideoIds.clear()
+        autoOversizedVideoIds.clear()
+        autoUnavailableVideoIds.clear()
+        pendingManualSyncFeedback = true
         val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.dispatchCommand(
             isMusicTab = false,
             type = WebCommandType.SCAN_RECOMMENDED,
@@ -1330,7 +1375,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         if (!dispatched) {
             _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
         }
-        _statusBanner.value = "Scanning YouTube page for new videos & Shorts…"
+        _statusBanner.value = "Checking page for new items…"
     }
 
     fun setAutoDownloadQuality(quality: com.example.streamforge.model.DownloadQuality) {
@@ -1353,6 +1398,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setSmartStorageLimitMb(limitMb: Int) {
         storageCapNotified = false
+        autoOversizedVideoIds.clear()
         viewModelScope.launch {
             prefsStore.setSmartStorageLimitMb(limitMb)
             if (limitMb > 0) {
@@ -1430,6 +1476,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun clearAutoSavedOfflineFiles() {
         storageCapNotified = false
         autoQueuedVideoIds.clear()
+        autoOversizedVideoIds.clear()
+        autoUnavailableVideoIds.clear()
         val count = downloadManager.clearAutoSavedDownloads()
         _statusBanner.value = if (count > 0) {
             "Cleared $count auto-saved offline file(s)"
@@ -1441,6 +1489,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun clearAllOfflineFiles() {
         storageCapNotified = false
         autoQueuedVideoIds.clear()
+        autoOversizedVideoIds.clear()
+        autoUnavailableVideoIds.clear()
         val count = downloadManager.clearAllCompletedDownloads()
         _statusBanner.value = if (count > 0) {
             "Cleared $count offline download(s)"

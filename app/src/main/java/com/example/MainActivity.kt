@@ -120,8 +120,10 @@ import com.example.streamforge.ui.YouTubeMode
 import com.example.streamforge.ui.components.CustomDownloadDialog
 import com.example.streamforge.ui.screens.AccountsManagerSheet
 import com.example.streamforge.ui.screens.ActiveWebViewController
+import com.example.streamforge.ui.screens.ActivityFullscreenVideoOverlay
 import com.example.streamforge.ui.screens.AdFreeYouTubeWebView
 import com.example.streamforge.ui.screens.FeedsScreen
+import com.example.streamforge.ui.screens.FullscreenOverlayHost
 import com.example.streamforge.ui.screens.HubScreen
 import com.example.streamforge.ui.screens.OfflineLibraryScreen
 import com.example.streamforge.ui.screens.WebCommandType
@@ -329,9 +331,13 @@ class MainActivity : ComponentActivity() {
     private fun syncImmersiveBars() {
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val tab = viewModel.selectedTab.value
-        val playing = viewModel.isMediaPlaying.value
         val onWatchOrShort = viewModel.isWatchOrShortsPage.value
-        val shouldHide = isLandscape && !isInPip && playing && onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+        val inFullscreen = FullscreenOverlayHost.isActive
+        // Hide time, battery, and nav bar ONLY in landscape fullscreen or landscape watch/Shorts;
+        // always keep them visible in portrait! Do NOT pop bars back up when pausing in landscape.
+        val shouldHide = isLandscape && !isInPip && (
+            inFullscreen || (onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC))
+            )
         immersivePlaybackActive = shouldHide
         if (shouldHide) {
             hideSystemBarsForImmersive(window)
@@ -343,6 +349,7 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         syncImmersiveBars()
+        window?.decorView?.postDelayed({ syncImmersiveBars() }, 150L)
     }
 
     override fun onResume() {
@@ -350,6 +357,7 @@ class MainActivity : ComponentActivity() {
         if (!isInPip) {
             cancelPendingPipResumes()
             val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
+            ActiveWebViewController.setPipActive(isMusic, false)
             ActiveWebViewController.clearTransitionGuard(isMusic)
             syncImmersiveBars()
         }
@@ -368,8 +376,8 @@ class MainActivity : ComponentActivity() {
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || canEnterPipNow() || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
             cancelPendingPipResumes()
-            ActiveWebViewController.protectTransition(isMusic, 2500L)
-            listOf(120L, 380L, 800L).forEach { delayMs ->
+            ActiveWebViewController.protectTransition(isMusic, 1800L)
+            listOf(150L, 450L).forEach { delayMs ->
                 schedulePipRunnable(delayMs) {
                     ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
                 }
@@ -382,8 +390,8 @@ class MainActivity : ComponentActivity() {
         val prefs = viewModel.preferences.value
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (isInPip || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            ActiveWebViewController.protectTransition(isMusic, 2500L)
-            schedulePipRunnable(250L) {
+            ActiveWebViewController.protectTransition(isMusic, 1800L)
+            schedulePipRunnable(220L) {
                 ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
             }
         }
@@ -393,7 +401,7 @@ class MainActivity : ComponentActivity() {
         super.onUserLeaveHint()
         val isMusic = viewModel.selectedTab.value == MainTab.MUSIC
         if (canEnterPipNow() || (viewModel.preferences.value.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
-            ActiveWebViewController.protectTransition(isMusic, 2500L)
+            ActiveWebViewController.protectTransition(isMusic, 1800L)
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPip && canEnterPipNow()) {
             enterAppPip()
@@ -411,9 +419,9 @@ class MainActivity : ComponentActivity() {
         ActiveWebViewController.setPipActive(isMusic, isInPictureInPictureMode)
         syncImmersiveBars()
         if (isInPictureInPictureMode) {
-            ActiveWebViewController.protectTransition(isMusic, 2500L)
+            ActiveWebViewController.protectTransition(isMusic, 1800L)
             syncPipParams()
-            listOf(180L, 520L, 1000L).forEach { delayMs ->
+            listOf(160L, 480L).forEach { delayMs ->
                 schedulePipRunnable(delayMs) {
                     ActiveWebViewController.dispatchCommand(isMusic, WebCommandType.RESUME_IF_ACTIVE)
                     syncPipParams()
@@ -530,14 +538,16 @@ private fun StreamForgeRoot(
     }
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort, isInPip, isLandscape) {
+    val isFullscreenActive = FullscreenOverlayHost.isActive
+    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort, isInPip, isLandscape, isFullscreenActive) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
         onSyncPip()
         (context as? MainActivity)?.let { act ->
-            val shouldHide = isLandscape && !isInPip && isMediaPlaying && isWatchOrShortsPage &&
-                (selectedTab == MainTab.VIDEO || selectedTab == MainTab.MUSIC)
+            val shouldHide = isLandscape && !isInPip && (
+                isFullscreenActive || (isWatchOrShortsPage && (selectedTab == MainTab.VIDEO || selectedTab == MainTab.MUSIC))
+                )
             if (shouldHide) {
                 hideSystemBarsForImmersive(act.window)
             } else if (!isInPip) {
@@ -679,8 +689,15 @@ private fun StreamForgeRoot(
         !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
 
+    val scaffoldInsets = if (isInPip || (isLandscape && (isFullscreenActive || isWatchOrShortsPage))) {
+        WindowInsets(0, 0, 0, 0)
+    } else {
+        WindowInsets.safeDrawing
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = scaffoldInsets,
         snackbarHost = { if (!isInPip) SnackbarHost(hostState = snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
@@ -1121,6 +1138,10 @@ private fun StreamForgeRoot(
                 }
             }
         }
+    }
+
+    // Full-screen HTML5 video overlay hosted directly inside the Activity window (zero Dialog bugs, crisp PiP)
+    ActivityFullscreenVideoOverlay(isInPip = isInPip)
     }
 
     if (showAccountSheet) {
