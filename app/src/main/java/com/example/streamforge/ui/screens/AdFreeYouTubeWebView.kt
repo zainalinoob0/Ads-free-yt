@@ -510,7 +510,7 @@ private fun buildNouTubeInjectionJs(
         }
         body.sf-pip-mode ytm-mobile-topbar-renderer,
         body.sf-pip-mode ytm-pivot-bar-renderer,
-        body.sf-pip-mode ytm-single-column-watch-next-results-renderer,
+        body.sf-pip-mode ytm-watch-next-secondary-results-renderer,
         body.sf-pip-mode ytm-item-section-renderer,
         body.sf-pip-mode ytm-watch-metadata,
         body.sf-pip-mode ytm-engagement-panel-section-list-renderer,

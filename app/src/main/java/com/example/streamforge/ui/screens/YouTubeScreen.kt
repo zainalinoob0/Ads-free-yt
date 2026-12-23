@@ -94,7 +94,7 @@ fun YouTubeScreen(
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val isWatchOrShorts = webUrl.contains("/watch?v=") || webUrl.contains("/shorts/")
+    val isWatchOrShorts = webUrl.contains("/watch?") || webUrl.contains("/watch/") || webUrl.contains("/shorts/")
     val showModeCategoryBar = !isInPip && mode == YouTubeMode.AD_FREE_WEB && !isWatchOrShorts &&
         onSetFocusMode != null && onSelectCategory != null
     val categories = categoriesForMode(preferences.focusMode)
