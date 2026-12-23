@@ -577,6 +577,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         audioUrl: String? = null,
         audioUserAgent: String? = null,
         fallbackMuxedUrl: String? = null,
+        thumbnailUrl: String = "",
+        channelName: String = "",
+        durationSeconds: Long = 0L,
+        durationText: String = "",
     ) {
         val prefs = preferences.value
         val effectiveSaf = safTreeUri ?: if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
@@ -594,6 +598,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             audioUrl = audioUrl,
             audioUserAgent = audioUserAgent,
             fallbackMuxedUrl = fallbackMuxedUrl,
+            thumbnailUrl = thumbnailUrl,
+            channelName = channelName,
+            durationSeconds = durationSeconds,
+            durationText = durationText,
         )
         _statusBanner.value = if (item != null) {
             "Download queued: ${item.title}"
@@ -628,6 +636,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 sourceUrl = info.watchUrl,
                 qualityLabel = if (audioOnly) "Audio" else selectedFormat.qualityLabel,
                 userAgent = selectedFormat.clientUserAgent,
+                thumbnailUrl = info.thumbnailUrl,
+                channelName = info.channelName,
+                durationSeconds = info.durationSeconds,
+                durationText = info.durationText,
             )
             return
         }
@@ -647,6 +659,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 audioUrl = companionAudio.url,
                 audioUserAgent = companionAudio.clientUserAgent,
                 fallbackMuxedUrl = muxedFallback?.url,
+                thumbnailUrl = info.thumbnailUrl,
+                channelName = info.channelName,
+                durationSeconds = info.durationSeconds,
+                durationText = info.durationText,
             )
         } else if (muxedFallback != null) {
             enqueueDownload(
@@ -657,6 +673,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 sourceUrl = info.watchUrl,
                 qualityLabel = muxedFallback.qualityLabel,
                 userAgent = muxedFallback.clientUserAgent,
+                thumbnailUrl = info.thumbnailUrl,
+                channelName = info.channelName,
+                durationSeconds = info.durationSeconds,
+                durationText = info.durationText,
             )
         } else {
             enqueueDownload(
@@ -667,6 +687,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 sourceUrl = info.watchUrl,
                 qualityLabel = selectedFormat.qualityLabel,
                 userAgent = selectedFormat.clientUserAgent,
+                thumbnailUrl = info.thumbnailUrl,
+                channelName = info.channelName,
+                durationSeconds = info.durationSeconds,
+                durationText = info.durationText,
             )
         }
     }
@@ -786,9 +810,34 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         return if (fmt.hasVideo) 12L * 1024L * 1024L else 3L * 1024L * 1024L
     }
 
+    fun isNetworkAllowedForAutoDownload(): Boolean {
+        val prefs = preferences.value
+        if (!prefs.autoDownloadWifiOnly) return true
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private var wifiPausedNotified = false
+
     private fun autoDownloadSingle(rawUrl: String, announce: Boolean): Boolean {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
+        val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
+        if (isShortUrl && !prefs.autoDownloadShorts) return false
+        if (!isShortUrl && !prefs.autoDownloadVideos) return false
+        if (!isNetworkAllowedForAutoDownload()) {
+            if (!wifiPausedNotified && announce) {
+                wifiPausedNotified = true
+                _statusBanner.value = "Smart Downloads waiting for Wi-Fi"
+            }
+            return false
+        }
+        wifiPausedNotified = false
         val detected = SourceDetector.detect(rawUrl)
         val vid = detected.videoId ?: return false
 
@@ -910,6 +959,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             audioUrl = companionAudio?.url,
                             audioUserAgent = companionAudio?.clientUserAgent,
                             fallbackMuxedUrl = muxedFallback?.url,
+                            thumbnailUrl = info.thumbnailUrl,
+                            channelName = info.channelName,
+                            durationSeconds = info.durationSeconds,
+                            durationText = info.durationText,
                         )
                         if (announce) {
                             _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
@@ -1219,14 +1272,65 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAutoOfflineDownloadEnabled(enabled: Boolean) {
+        storageCapNotified = false
+        wifiPausedNotified = false
         viewModelScope.launch {
             prefsStore.setAutoOfflineDownload(enabled)
             _statusBanner.value = if (enabled) {
-                "Auto-save ON — videos & Shorts you play will download offline"
+                "Smart Downloads ON — auto-saving videos & Shorts offline"
             } else {
-                "Auto-save OFF"
+                "Smart Downloads OFF"
+            }
+            if (enabled) {
+                delay(250L)
+                _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
             }
         }
+    }
+
+    fun setAutoDownloadWifiOnly(enabled: Boolean) {
+        wifiPausedNotified = false
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadWifiOnly(enabled)
+            _statusBanner.value = if (enabled) "Smart Downloads: Wi-Fi only" else "Smart Downloads: Wi-Fi & Mobile Data"
+        }
+    }
+
+    fun setAutoDownloadVideos(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadVideos(enabled)
+            _statusBanner.value = if (enabled) "Auto-save long videos: ON" else "Auto-save long videos: OFF"
+        }
+    }
+
+    fun setAutoDownloadShorts(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadShorts(enabled)
+            _statusBanner.value = if (enabled) "Auto-save Shorts: ON" else "Auto-save Shorts: OFF"
+        }
+    }
+
+    fun syncSmartDownloadsNow() {
+        storageCapNotified = false
+        wifiPausedNotified = false
+        val prefs = preferences.value
+        if (!prefs.autoOfflineDownloadEnabled) {
+            setAutoOfflineDownloadEnabled(true)
+            return
+        }
+        if (!isNetworkAllowedForAutoDownload()) {
+            _statusBanner.value = "Connect to Wi-Fi or turn off 'Wi-Fi only' to download now"
+            return
+        }
+        autoQueuedVideoIds.clear()
+        val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.dispatchCommand(
+            isMusicTab = false,
+            type = WebCommandType.SCAN_RECOMMENDED,
+        )
+        if (!dispatched) {
+            _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
+        }
+        _statusBanner.value = "Scanning YouTube page for new videos & Shorts…"
     }
 
     fun setAutoDownloadQuality(quality: com.example.streamforge.model.DownloadQuality) {

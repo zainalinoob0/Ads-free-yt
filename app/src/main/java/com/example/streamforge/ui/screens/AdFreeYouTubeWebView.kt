@@ -181,6 +181,10 @@ object ActiveWebViewController {
                     "window.__sfBackgroundTransitionUntil = Date.now() + 3500; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
                     null,
                 )
+                WebCommandType.SCAN_RECOMMENDED -> wv.evaluateJavascript(
+                    "if (window.__sfForceScanRecommended) window.__sfForceScanRecommended();",
+                    null,
+                )
             }
         }
         return true
@@ -210,6 +214,7 @@ enum class WebCommandType {
     SEEK_FORWARD_10,
     SEEK_FORWARD_15,
     RESUME_IF_ACTIVE,
+    SCAN_RECOMMENDED,
 }
 
 data class WebCommandEvent(
@@ -615,6 +620,8 @@ private fun buildNouTubeInjectionJs(
     val bgPlayFlag = if (prefs.backgroundPlayEnabled) "true" else "false"
     val disableAutoplayFlag = if (prefs.disableAutoplay) "true" else "false"
     val autoDownloadRecFlag = if (prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled && !isMusicMode) "true" else "false"
+    val autoDlVideosFlag = if (prefs.autoDownloadVideos) "true" else "false"
+    val autoDlShortsFlag = if (prefs.autoDownloadShorts) "true" else "false"
     val qualityKeyQuoted = JSONObject.quote(prefs.preferredMaxQuality.ytQualityKey)
     val effectiveKeywords = if (prefs.focusMode == AppFocusMode.KIDS) {
         (prefs.blockedKeywords + KIDS_SAFE_KEYWORDS).distinct()
@@ -640,6 +647,8 @@ private fun buildNouTubeInjectionJs(
       window.__sfBackgroundPlay = $bgPlayFlag;
       window.__sfDisableAutoplay = $disableAutoplayFlag;
       window.__sfAutoDownloadRecommended = $autoDownloadRecFlag;
+      window.__sfAutoDownloadVideos = $autoDlVideosFlag;
+      window.__sfAutoDownloadShorts = $autoDlShortsFlag;
       window.__sfBlockedKeywords = $keywordsJson;
       window.__sfMaxQuality = $qualityKeyQuoted;
 
@@ -954,6 +963,9 @@ private fun buildNouTubeInjectionJs(
         try {
           if (!window.AloneTubeBridge || typeof window.AloneTubeBridge.onRecommendedVideosFound !== 'function') return;
           window.__sfReportedAutoIds = window.__sfReportedAutoIds || new Set();
+          const allowVideos = window.__sfAutoDownloadVideos !== false;
+          const allowShorts = window.__sfAutoDownloadShorts !== false;
+          if (!allowVideos && !allowShorts) return;
           const currentId = extractYtId(location.href);
           const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'));
           const urls = [];
@@ -962,6 +974,9 @@ private fun buildNouTubeInjectionJs(
             const raw = a.href || '';
             if (!raw) continue;
             if (raw.includes('googleadservices') || raw.includes('doubleclick')) continue;
+            const isShort = raw.indexOf('/shorts/') !== -1;
+            if (isShort && !allowShorts) continue;
+            if (!isShort && !allowVideos) continue;
             const id = extractYtId(raw);
             if (!id || id === currentId) continue;
             if (window.__sfReportedAutoIds.has(id)) continue;
@@ -974,6 +989,11 @@ private fun buildNouTubeInjectionJs(
           }
         } catch (_) {}
       }
+
+      window.__sfForceScanRecommended = function() {
+        window.__sfReportedAutoIds = new Set();
+        scanRecommendedLinks();
+      };
 
       syncAppChromeMode();
       applyPreferredQuality();
@@ -1327,6 +1347,9 @@ fun AdFreeYouTubeWebView(
                     "if (window.__sfBackgroundTransitionUntil !== undefined) window.__sfBackgroundTransitionUntil = Date.now() + 3000; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
                     null,
                 )
+            }
+            WebCommandType.SCAN_RECOMMENDED -> {
+                wv.evaluateJavascript("if (window.__sfForceScanRecommended) window.__sfForceScanRecommended();", null)
             }
         }
     }

@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.WebAssetOff
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -191,6 +192,11 @@ fun SettingsHubScreen(
     onSetPipSeekSeconds: (Int) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
+    onToggleAutoDownloadVideos: (Boolean) -> Unit,
+    onToggleAutoDownloadShorts: (Boolean) -> Unit,
+    onSyncSmartDownloads: () -> Unit,
+    onOpenOfflinePlayer: () -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
@@ -293,6 +299,11 @@ fun SettingsHubScreen(
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onSetAutoDownloadQuality = onSetAutoDownloadQuality,
                 onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
+                onToggleAutoDownloadWifiOnly = onToggleAutoDownloadWifiOnly,
+                onToggleAutoDownloadVideos = onToggleAutoDownloadVideos,
+                onToggleAutoDownloadShorts = onToggleAutoDownloadShorts,
+                onSyncSmartDownloads = onSyncSmartDownloads,
+                onOpenOfflinePlayer = onOpenOfflinePlayer,
                 onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
                 onPickCustomDownloadFolder = onPickCustomDownloadFolder,
                 onRevokeCustomDownloadFolder = onRevokeCustomDownloadFolder,
@@ -507,6 +518,11 @@ private fun PreferencesSubPage(
     onSetPipSeekSeconds: (Int) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
+    onToggleAutoDownloadVideos: (Boolean) -> Unit,
+    onToggleAutoDownloadShorts: (Boolean) -> Unit,
+    onSyncSmartDownloads: () -> Unit,
+    onOpenOfflinePlayer: () -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
@@ -643,7 +659,18 @@ private fun PreferencesSubPage(
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.CloudOff, "Offline mode", "Prefer cached pages & downloaded files.", prefs.offlineModeEnabled, onToggleOfflineMode)
                 SettingsDivider()
-                SettingsSwitchRow(Icons.Filled.FileDownload, "Auto-save videos & Shorts offline", "Automatically downloads all videos & Shorts from the main page (with audio & video).", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
+                SettingsSwitchRow(Icons.Filled.FileDownload, "Smart Downloads (Premium style)", "Automatically saves videos & Shorts from feed to fit your storage.", prefs.autoOfflineDownloadEnabled, onToggleAutoOfflineDownload)
+                SettingsDivider()
+                SettingsSwitchRow(Icons.Filled.Wifi, "Smart Downloads on Wi-Fi only", "Pause auto-downloads when using mobile data.", prefs.autoDownloadWifiOnly, onToggleAutoDownloadWifiOnly)
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Filled.VideoLibrary,
+                    title = "Open Offline Player",
+                    subtitle = "Play saved offline videos, Shorts & audio.",
+                    badge = null,
+                    onClick = onOpenOfflinePlayer,
+                    testTag = "settings_open_offline_player",
+                )
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)
             }
@@ -652,6 +679,23 @@ private fun PreferencesSubPage(
         item {
             SettingsGroup(label = "AUTO-DOWNLOAD QUALITY & STORAGE") {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AssistChip(
+                            onClick = { onToggleAutoDownloadVideos(!prefs.autoDownloadVideos) },
+                            label = { Text(if (prefs.autoDownloadVideos) "✓ Videos" else "Videos") },
+                        )
+                        AssistChip(
+                            onClick = { onToggleAutoDownloadShorts(!prefs.autoDownloadShorts) },
+                            label = { Text(if (prefs.autoDownloadShorts) "✓ Shorts" else "Shorts") },
+                        )
+                        AssistChip(
+                            onClick = onSyncSmartDownloads,
+                            label = { Text("Sync Now") },
+                        )
+                    }
                     Text("Download quality: ${prefs.autoDownloadQuality.label}", style = MaterialTheme.typography.titleSmall)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),

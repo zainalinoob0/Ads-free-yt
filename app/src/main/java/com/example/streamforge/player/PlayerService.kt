@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -40,8 +41,9 @@ class PlayerService : MediaSessionService() {
                 chain.proceed(updated)
             }
             .build()
-        val dataSourceFactory = OkHttpDataSource.Factory(playerHttpClient)
+        val httpDataSourceFactory = OkHttpDataSource.Factory(playerHttpClient)
             .setUserAgent("AloneTube/1.0 (Android)")
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

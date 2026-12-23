@@ -77,6 +77,10 @@ class DownloadManager(
         audioUrl: String? = null,
         audioUserAgent: String? = null,
         fallbackMuxedUrl: String? = null,
+        thumbnailUrl: String = "",
+        channelName: String = "",
+        durationSeconds: Long = 0L,
+        durationText: String = "",
     ): DownloadItem? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -114,10 +118,17 @@ class DownloadManager(
             audioUrl = audioUrl?.takeIf { it.isNotBlank() },
             audioUserAgent = audioUserAgent?.takeIf { it.isNotBlank() },
             fallbackMuxedUrl = fallbackMuxedUrl?.takeIf { it.isNotBlank() },
+            thumbnailUrl = thumbnailUrl.trim(),
+            channelName = channelName.trim(),
+            durationSeconds = durationSeconds.coerceAtLeast(0L),
+            durationText = durationText.trim(),
         )
 
         _downloads.update { listOf(item) + it }
         saveMeta(item)
+        if (item.thumbnailUrl.isNotBlank() && SourceDetector.isSafeWebUrl(item.thumbnailUrl)) {
+            cacheThumbnailAsync(item.id, item.thumbnailUrl)
+        }
 
         when (scheme) {
             DownloadScheme.TORRENT -> {
@@ -170,6 +181,8 @@ class DownloadManager(
             partFileFor(item).delete()
             audioPartFileFor(item).delete()
             metaFileFor(item).delete()
+            thumbFileFor(item).delete()
+            if (item.localThumbPath.isNotBlank()) File(item.localThumbPath).delete()
             if (item.localPath.isNotBlank()) File(item.localPath).delete()
         }
         _downloads.update { list -> list.filterNot { it.id == id } }
@@ -550,6 +563,11 @@ class DownloadManager(
                     audioUrl = o.optString("audioUrl").takeIf { it.isNotBlank() },
                     audioUserAgent = o.optString("audioUserAgent").takeIf { it.isNotBlank() },
                     fallbackMuxedUrl = o.optString("fallbackMuxedUrl").takeIf { it.isNotBlank() },
+                    thumbnailUrl = o.optString("thumbnailUrl", ""),
+                    localThumbPath = o.optString("localThumbPath", ""),
+                    channelName = o.optString("channelName", ""),
+                    durationSeconds = o.optLong("durationSeconds", 0L),
+                    durationText = o.optString("durationText", ""),
                     createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
                 )
             }.getOrNull()
@@ -580,6 +598,11 @@ class DownloadManager(
                 .put("audioUrl", item.audioUrl.orEmpty())
                 .put("audioUserAgent", item.audioUserAgent.orEmpty())
                 .put("fallbackMuxedUrl", item.fallbackMuxedUrl.orEmpty())
+                .put("thumbnailUrl", item.thumbnailUrl)
+                .put("localThumbPath", item.localThumbPath)
+                .put("channelName", item.channelName)
+                .put("durationSeconds", item.durationSeconds)
+                .put("durationText", item.durationText)
                 .put("createdAtMs", item.createdAtMs)
             metaFileFor(item).writeText(json.toString())
         }
@@ -608,6 +631,29 @@ class DownloadManager(
     private fun partFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.part")
     private fun audioPartFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.audio.part")
     private fun metaFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.meta")
+    private fun thumbFileFor(item: DownloadItem) = File(downloadsDir, "${item.id}.thumb.jpg")
+
+    private fun cacheThumbnailAsync(itemId: String, thumbUrl: String) {
+        scope.launch {
+            runCatching {
+                val outFile = File(downloadsDir, "$itemId.thumb.jpg")
+                val req = Request.Builder()
+                    .url(thumbUrl)
+                    .header("User-Agent", "AloneTube/1.0 (Android)")
+                    .build()
+                httpClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val bytes = res.body?.bytes() ?: return@use
+                    if (bytes.isEmpty() || bytes.size > 1_500_000) return@use
+                    outFile.writeBytes(bytes)
+                    val updated = updateAndGet(itemId) {
+                        it.copy(localThumbPath = outFile.absolutePath)
+                    }
+                    if (updated != null) saveMeta(updated)
+                }
+            }
+        }
+    }
 
     private fun deriveFilename(url: String, scheme: DownloadScheme): String {
         if (scheme == DownloadScheme.TORRENT) {

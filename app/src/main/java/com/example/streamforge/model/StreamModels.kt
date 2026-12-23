@@ -144,6 +144,11 @@ data class DownloadItem(
     val audioUrl: String? = null,
     val audioUserAgent: String? = null,
     val fallbackMuxedUrl: String? = null,
+    val thumbnailUrl: String = "",
+    val localThumbPath: String = "",
+    val channelName: String = "",
+    val durationSeconds: Long = 0L,
+    val durationText: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -399,6 +404,9 @@ data class AppPreferences(
     val pipSeekSeconds: Int = 10,
     val offlineModeEnabled: Boolean = false,
     val autoOfflineDownloadEnabled: Boolean = false,
+    val autoDownloadWifiOnly: Boolean = false,
+    val autoDownloadVideos: Boolean = true,
+    val autoDownloadShorts: Boolean = true,
     val autoDownloadQuality: DownloadQuality = DownloadQuality.HD720,
     val autoDownloadStorageMode: StorageMode = StorageMode.SMART,
     val smartStorageLimitMb: Int = 1024,

@@ -52,6 +52,9 @@ class PreferencesStore(private val context: Context) {
         val DESKTOP_SITE = booleanPreferencesKey("desktop_site")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val AUTO_OFFLINE_DOWNLOAD = booleanPreferencesKey("auto_offline_download")
+        val AUTO_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("auto_download_wifi_only")
+        val AUTO_DOWNLOAD_VIDEOS = booleanPreferencesKey("auto_download_videos")
+        val AUTO_DOWNLOAD_SHORTS = booleanPreferencesKey("auto_download_shorts")
         val AUTO_DOWNLOAD_QUALITY = stringPreferencesKey("auto_download_quality")
         val AUTO_DOWNLOAD_STORAGE_MODE = stringPreferencesKey("auto_download_storage_mode")
         val SMART_STORAGE_LIMIT_MB = intPreferencesKey("smart_storage_limit_mb")
@@ -93,6 +96,9 @@ class PreferencesStore(private val context: Context) {
             desktopSite = prefs[Keys.DESKTOP_SITE] ?: false,
             offlineModeEnabled = prefs[Keys.OFFLINE_MODE] ?: false,
             autoOfflineDownloadEnabled = prefs[Keys.AUTO_OFFLINE_DOWNLOAD] ?: false,
+            autoDownloadWifiOnly = prefs[Keys.AUTO_DOWNLOAD_WIFI_ONLY] ?: false,
+            autoDownloadVideos = prefs[Keys.AUTO_DOWNLOAD_VIDEOS] ?: true,
+            autoDownloadShorts = prefs[Keys.AUTO_DOWNLOAD_SHORTS] ?: true,
             autoDownloadQuality = runCatching {
                 DownloadQuality.valueOf(prefs[Keys.AUTO_DOWNLOAD_QUALITY] ?: DownloadQuality.HD720.name)
             }.getOrDefault(DownloadQuality.HD720),
@@ -237,6 +243,18 @@ class PreferencesStore(private val context: Context) {
         context.streamForgeDataStore.edit { it[Keys.AUTO_OFFLINE_DOWNLOAD] = enabled }
     }
 
+    suspend fun setAutoDownloadWifiOnly(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setAutoDownloadVideos(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_VIDEOS] = enabled }
+    }
+
+    suspend fun setAutoDownloadShorts(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_SHORTS] = enabled }
+    }
+
     suspend fun setAutoDownloadQuality(quality: DownloadQuality) {
         context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_QUALITY] = quality.name }
     }
@@ -369,6 +387,9 @@ class PreferencesStore(private val context: Context) {
             .put("pipSeekSeconds", p.pipSeekSeconds)
             .put("offlineModeEnabled", p.offlineModeEnabled)
             .put("autoOfflineDownloadEnabled", p.autoOfflineDownloadEnabled)
+            .put("autoDownloadWifiOnly", p.autoDownloadWifiOnly)
+            .put("autoDownloadVideos", p.autoDownloadVideos)
+            .put("autoDownloadShorts", p.autoDownloadShorts)
             .put("autoDownloadQuality", p.autoDownloadQuality.name)
             .put("autoDownloadStorageMode", p.autoDownloadStorageMode.name)
             .put("smartStorageLimitMb", p.smartStorageLimitMb)
@@ -414,6 +435,9 @@ class PreferencesStore(private val context: Context) {
             }
             if (o.has("offlineModeEnabled")) prefs[Keys.OFFLINE_MODE] = o.optBoolean("offlineModeEnabled", false)
             if (o.has("autoOfflineDownloadEnabled")) prefs[Keys.AUTO_OFFLINE_DOWNLOAD] = o.optBoolean("autoOfflineDownloadEnabled", false)
+            if (o.has("autoDownloadWifiOnly")) prefs[Keys.AUTO_DOWNLOAD_WIFI_ONLY] = o.optBoolean("autoDownloadWifiOnly", false)
+            if (o.has("autoDownloadVideos")) prefs[Keys.AUTO_DOWNLOAD_VIDEOS] = o.optBoolean("autoDownloadVideos", true)
+            if (o.has("autoDownloadShorts")) prefs[Keys.AUTO_DOWNLOAD_SHORTS] = o.optBoolean("autoDownloadShorts", true)
             if (o.has("autoDownloadQuality")) {
                 runCatching { DownloadQuality.valueOf(o.getString("autoDownloadQuality")) }
                     .getOrNull()?.let { prefs[Keys.AUTO_DOWNLOAD_QUALITY] = it.name }

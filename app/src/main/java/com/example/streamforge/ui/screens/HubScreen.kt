@@ -151,6 +151,12 @@ fun HubScreen(
     onSetPipSeekSeconds: (Int) -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
+    onToggleAutoDownloadVideos: (Boolean) -> Unit,
+    onToggleAutoDownloadShorts: (Boolean) -> Unit,
+    onSyncSmartDownloads: () -> Unit,
+    onOpenOfflineVideos: () -> Unit,
+    onOpenOfflineShorts: () -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
@@ -226,6 +232,11 @@ fun HubScreen(
             onSetPipSeekSeconds = onSetPipSeekSeconds,
             onToggleOfflineMode = onToggleOfflineMode,
             onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
+            onToggleAutoDownloadWifiOnly = onToggleAutoDownloadWifiOnly,
+            onToggleAutoDownloadVideos = onToggleAutoDownloadVideos,
+            onToggleAutoDownloadShorts = onToggleAutoDownloadShorts,
+            onSyncSmartDownloads = onSyncSmartDownloads,
+            onOpenOfflinePlayer = onOpenOfflineVideos,
             onSetAutoDownloadQuality = onSetAutoDownloadQuality,
             onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
             onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
@@ -322,6 +333,12 @@ fun HubScreen(
                 preferences = preferences,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
+                onToggleAutoDownloadWifiOnly = onToggleAutoDownloadWifiOnly,
+                onToggleAutoDownloadVideos = onToggleAutoDownloadVideos,
+                onToggleAutoDownloadShorts = onToggleAutoDownloadShorts,
+                onSyncSmartDownloads = onSyncSmartDownloads,
+                onOpenOfflineVideos = onOpenOfflineVideos,
+                onOpenOfflineShorts = onOpenOfflineShorts,
                 onSetAutoDownloadQuality = onSetAutoDownloadQuality,
                 onSetAutoDownloadStorageMode = onSetAutoDownloadStorageMode,
                 onSetSmartStorageLimitMb = onSetSmartStorageLimitMb,
@@ -548,6 +565,12 @@ private fun DownloadsSection(
     preferences: AppPreferences,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
+    onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
+    onToggleAutoDownloadVideos: (Boolean) -> Unit,
+    onToggleAutoDownloadShorts: (Boolean) -> Unit,
+    onSyncSmartDownloads: () -> Unit,
+    onOpenOfflineVideos: () -> Unit,
+    onOpenOfflineShorts: () -> Unit,
     onSetAutoDownloadQuality: (DownloadQuality) -> Unit,
     onSetAutoDownloadStorageMode: (StorageMode) -> Unit,
     onSetSmartStorageLimitMb: (Int) -> Unit,
@@ -646,6 +669,42 @@ private fun DownloadsSection(
             }
         }
 
+        if (offlineReadyCount > 0) {
+            item {
+                val hasVideos = downloads.any { it.status == DownloadStatus.COMPLETED && !isShortItem(it) }
+                val hasShorts = downloads.any { it.status == DownloadStatus.COMPLETED && isShortItem(it) && !isAudioItem(it) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onOpenOfflineVideos,
+                        enabled = hasVideos,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("downloads_open_offline_videos_btn"),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Offline Player", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenOfflineShorts,
+                        enabled = hasShorts,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("downloads_open_offline_shorts_btn"),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Shorts Player", maxLines = 1)
+                    }
+                }
+            }
+        }
+
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -722,11 +781,15 @@ private fun DownloadsSection(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Auto-save videos & Shorts",
+                                text = "Smart Downloads (Premium Style)",
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             Text(
-                                text = "Automatically saves played videos & Shorts offline",
+                                text = if (preferences.autoDownloadWifiOnly) {
+                                    "Auto-saves videos & Shorts offline on Wi-Fi only"
+                                } else {
+                                    "Auto-saves videos & Shorts from feed to fit your storage"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -736,6 +799,42 @@ private fun DownloadsSection(
                             onCheckedChange = onToggleAutoOfflineDownload,
                             modifier = Modifier.testTag("downloads_auto_save_switch"),
                         )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = preferences.autoDownloadVideos,
+                            onClick = { onToggleAutoDownloadVideos(!preferences.autoDownloadVideos) },
+                            label = { Text("Videos") },
+                            modifier = Modifier.testTag("dl_scope_videos"),
+                        )
+                        FilterChip(
+                            selected = preferences.autoDownloadShorts,
+                            onClick = { onToggleAutoDownloadShorts(!preferences.autoDownloadShorts) },
+                            label = { Text("Shorts") },
+                            modifier = Modifier.testTag("dl_scope_shorts"),
+                        )
+                        FilterChip(
+                            selected = preferences.autoDownloadWifiOnly,
+                            onClick = { onToggleAutoDownloadWifiOnly(!preferences.autoDownloadWifiOnly) },
+                            label = { Text("Wi-Fi only") },
+                            modifier = Modifier.testTag("dl_wifi_only_chip"),
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onSyncSmartDownloads,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dl_sync_smart_now_btn"),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download Videos & Shorts Now")
                     }
 
                     Text(

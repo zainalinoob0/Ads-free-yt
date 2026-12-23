@@ -112,6 +112,7 @@ import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.SourceType
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.VideoQualityCap
+import com.example.streamforge.player.OfflinePlayerActivity
 import com.example.streamforge.ui.HubSubTab
 import com.example.streamforge.ui.MainTab
 import com.example.streamforge.ui.StreamForgeViewModel
@@ -519,14 +520,9 @@ private fun StreamForgeRoot(
     fun playLocalDownload(item: DownloadItem) {
         val path = item.localPath
         if (path.isNotBlank() && File(path).exists()) {
-            viewModel.launchPlayer(
-                context,
-                MediaLaunchRequest(
-                    url = "file://$path",
-                    title = item.title,
-                    subtitle = if (item.qualityLabel.isNotBlank()) "Offline • ${item.qualityLabel}" else "Offline Download",
-                    sourceLabel = "Local",
-                ),
+            OfflinePlayerActivity.launch(
+                context = context,
+                downloadId = item.id,
             )
         } else {
             viewModel.postBanner("File not found on disk")
@@ -811,6 +807,12 @@ private fun StreamForgeRoot(
                         deviceFreeBytes = deviceFreeBytes,
                         hasCustomFolderPermission = hasFolderPermission,
                         onPlayOffline = ::playLocalDownload,
+                        onOpenOfflineVideos = {
+                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_VIDEOS)
+                        },
+                        onOpenOfflineShorts = {
+                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_SHORTS)
+                        },
                         onExtractAudio = viewModel::extractAudioFromDownload,
                         onExportToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
                         onOpenDownloadsManager = {
@@ -959,6 +961,19 @@ private fun StreamForgeRoot(
                         onSetPipSeekSeconds = viewModel::setPipSeekSeconds,
                         onToggleOfflineMode = viewModel::setOfflineModeEnabled,
                         onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
+                        onToggleAutoDownloadWifiOnly = viewModel::setAutoDownloadWifiOnly,
+                        onToggleAutoDownloadVideos = viewModel::setAutoDownloadVideos,
+                        onToggleAutoDownloadShorts = viewModel::setAutoDownloadShorts,
+                        onSyncSmartDownloads = {
+                            requestNotificationsIfNeeded()
+                            viewModel.syncSmartDownloadsNow()
+                        },
+                        onOpenOfflineVideos = {
+                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_VIDEOS)
+                        },
+                        onOpenOfflineShorts = {
+                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_SHORTS)
+                        },
                         onSetAutoDownloadQuality = viewModel::setAutoDownloadQuality,
                         onSetAutoDownloadStorageMode = viewModel::setAutoDownloadStorageMode,
                         onSetSmartStorageLimitMb = viewModel::setSmartStorageLimitMb,

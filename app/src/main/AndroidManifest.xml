@@ -55,6 +55,14 @@
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.StreamForge.Player" />
 
+        <activity
+            android:name=".streamforge.player.OfflinePlayerActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:theme="@style/Theme.StreamForge.Player" />
+
         <service
             android:name=".streamforge.player.PlayerService"
             android:exported="true"
