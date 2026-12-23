@@ -781,11 +781,28 @@ private fun DownloadsSection(
                     }
 
                     if (preferences.autoDownloadStorageMode == StorageMode.SMART) {
-                        Text(
-                            text = "Smart Storage auto-clears oldest auto-saved videos when reaching the cap.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        val capBytes = preferences.smartStorageLimitMb.toLong() * 1024L * 1024L
+                        if (preferences.smartStorageLimitMb > 0) {
+                            val ratio = (usedBytes.toFloat() / capBytes.toFloat()).coerceIn(0f, 1f)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = if (ratio >= 0.95f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                )
+                                Text(
+                                    text = "${formatBytes(usedBytes)} / ${formatBytes(capBytes)} filled • $autoSavedCount auto-saved (packs max videos that fit)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Unlimited storage • $autoSavedCount auto-saved video/Short(s) (${formatBytes(usedBytes)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),

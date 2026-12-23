@@ -230,6 +230,30 @@ class DownloadManager(
             .sumOf { maxOf(it.downloadedBytes, File(it.localPath).takeIf { f -> f.exists() }?.length() ?: 0L) }
     }
 
+    fun getInFlightEstimatedBytes(): Long {
+        return _downloads.value
+            .filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+            .sumOf { item ->
+                when {
+                    item.totalBytes > 0L -> maxOf(item.totalBytes, item.downloadedBytes)
+                    item.downloadedBytes > 0L -> item.downloadedBytes + 2L * 1024L * 1024L
+                    item.isShort -> 4L * 1024L * 1024L
+                    item.qualityLabel.equals("Audio", ignoreCase = true) -> 3L * 1024L * 1024L
+                    else -> 12L * 1024L * 1024L
+                }
+            }
+    }
+
+    fun getReservedBytes(): Long = getTotalUsedBytes() + getInFlightEstimatedBytes()
+
+    fun estimateRemainingBytes(limitBytes: Long): Long {
+        if (limitBytes <= 0L) return Long.MAX_VALUE
+        return (limitBytes - getReservedBytes()).coerceAtLeast(0L)
+    }
+
+    fun getCompletedAutoSavedCount(): Int =
+        _downloads.value.count { it.status == DownloadStatus.COMPLETED && it.isAutoSaved }
+
     fun enforceSmartStorageCap(limitBytes: Long) {
         if (limitBytes <= 0L) return
         var used = getTotalUsedBytes()

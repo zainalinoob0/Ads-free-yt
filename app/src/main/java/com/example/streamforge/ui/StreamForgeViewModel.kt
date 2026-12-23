@@ -199,6 +199,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private var sleepTimerJob: Job? = null
     private val autoQueuedVideoIds = mutableSetOf<String>()
     private val autoResolveSemaphore = Semaphore(3)
+    private var storageCapNotified = false
 
     val curatedStreams: List<CuratedSampleStream> = listOf(
         CuratedSampleStream(
@@ -777,11 +778,35 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun estimateFormatSizeBytes(fmt: VideoFormat, durationSeconds: Long): Long {
+        val declared = fmt.contentLengthBytes ?: 0L
+        if (declared > 0L) return declared
+        val dur = durationSeconds.coerceAtLeast(1L)
+        if (fmt.bitrate > 0) return (fmt.bitrate.toLong() * dur) / 8L
+        return if (fmt.hasVideo) 12L * 1024L * 1024L else 3L * 1024L * 1024L
+    }
+
     private fun autoDownloadSingle(rawUrl: String, announce: Boolean): Boolean {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
         val detected = SourceDetector.detect(rawUrl)
         val vid = detected.videoId ?: return false
+
+        val isSmartCapActive = prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART &&
+            prefs.smartStorageLimitMb > 0
+        val limitBytes = if (isSmartCapActive) prefs.smartStorageLimitMb.toLong() * 1024L * 1024L else 0L
+        if (isSmartCapActive) {
+            val preRemaining = downloadManager.estimateRemainingBytes(limitBytes)
+            if (preRemaining < 2L * 1024L * 1024L) {
+                if (!storageCapNotified) {
+                    storageCapNotified = true
+                    val saved = downloadManager.getCompletedAutoSavedCount()
+                    _statusBanner.value = "Storage limit reached (${prefs.smartStorageLimitMb} MB) — $saved auto-saved video/Short(s) ready"
+                }
+                return false
+            }
+        }
+
         if (!autoQueuedVideoIds.add(vid)) return false
         if (downloadManager.hasDownloadMatching(vid)) return false
 
@@ -792,59 +817,75 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     val dlQuality = prefs.autoDownloadQuality
                     val isAudioMode = dlQuality.audioOnly
                     val cap = dlQuality.maxHeight
+                    val remaining = if (isSmartCapActive) {
+                        downloadManager.estimateRemainingBytes(limitBytes)
+                    } else Long.MAX_VALUE
+
+                    if (isSmartCapActive && remaining < 1024L * 1024L) {
+                        autoQueuedVideoIds.remove(vid)
+                        return@onSuccess
+                    }
 
                     val chosenVideo: VideoFormat?
                     val companionAudio: VideoFormat?
                     val muxedFallback = pickBestMuxedFallback(info)
 
                     if (isAudioMode) {
-                        chosenVideo = info.formats.filter { it.hasAudio && !it.hasVideo }
-                            .maxByOrNull { it.bitrate }
-                            ?: info.formats.firstOrNull { it.hasAudio }
+                        val audioCandidates = info.formats
+                            .filter { it.hasAudio && !it.hasVideo }
+                            .sortedByDescending { it.bitrate }
+                            .ifEmpty { info.formats.filter { it.hasAudio }.sortedByDescending { it.bitrate } }
+                        chosenVideo = audioCandidates.firstOrNull {
+                            !isSmartCapActive || estimateFormatSizeBytes(it, info.durationSeconds) <= remaining
+                        }
                         companionAudio = null
                     } else {
-                        // Prefer highest matching video-only+audio pair when requested cap > 360p, else muxed
-                        val bestMuxed = info.formats
+                        // Build ranked candidates up to requested cap, plus lower resolutions so we fit maximum videos in storage
+                        val muxedRanked = info.formats
                             .filter { it.hasVideo && it.hasAudio }
                             .sortedWith(
                                 compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
                                     .thenByDescending { parseFormatHeight(it.qualityLabel) }
                                     .thenByDescending { it.bitrate },
                             )
-                            .firstOrNull()
-                        val bestAdaptiveVideo = info.formats
+                        val adaptiveRanked = info.formats
                             .filter { it.hasVideo && !it.hasAudio }
                             .sortedWith(
                                 compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
                                     .thenByDescending { parseFormatHeight(it.qualityLabel) }
                                     .thenByDescending { it.bitrate },
                             )
-                            .firstOrNull()
-                        val adaptiveAudio = bestAdaptiveVideo?.let { pickCompanionAudio(info, it) }
+                            .mapNotNull { vFmt ->
+                                val aFmt = pickCompanionAudio(info, vFmt) ?: return@mapNotNull null
+                                vFmt to aFmt
+                            }
 
-                        val adaptiveHeight = bestAdaptiveVideo?.let { parseFormatHeight(it.qualityLabel) } ?: 0
-                        val muxedHeight = bestMuxed?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+                        // Find best adaptive pair and best muxed format that fit inside remaining storage
+                        val bestMuxedFit = muxedRanked.firstOrNull {
+                            !isSmartCapActive || estimateFormatSizeBytes(it, info.durationSeconds) <= remaining
+                        }
+                        val bestAdaptiveFit = adaptiveRanked.firstOrNull { (vFmt, aFmt) ->
+                            val totalEst = estimateFormatSizeBytes(vFmt, info.durationSeconds) +
+                                estimateFormatSizeBytes(aFmt, info.durationSeconds)
+                            !isSmartCapActive || totalEst <= remaining
+                        }
 
-                        if (bestAdaptiveVideo != null && adaptiveAudio != null && (bestMuxed == null || adaptiveHeight > muxedHeight)) {
-                            chosenVideo = bestAdaptiveVideo
-                            companionAudio = adaptiveAudio
-                        } else if (bestMuxed != null) {
-                            chosenVideo = bestMuxed
+                        val adaptiveHeight = bestAdaptiveFit?.first?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+                        val muxedHeight = bestMuxedFit?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+
+                        if (bestAdaptiveFit != null && (bestMuxedFit == null || adaptiveHeight > muxedHeight)) {
+                            chosenVideo = bestAdaptiveFit.first
+                            companionAudio = bestAdaptiveFit.second
+                        } else if (bestMuxedFit != null) {
+                            chosenVideo = bestMuxedFit
                             companionAudio = null
-                        } else if (bestAdaptiveVideo != null && adaptiveAudio != null) {
-                            chosenVideo = bestAdaptiveVideo
-                            companionAudio = adaptiveAudio
                         } else {
-                            // Never knowingly save a video-only track with no audio
                             chosenVideo = null
                             companionAudio = null
                         }
                     }
 
                     if (chosenVideo != null) {
-                        if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART && prefs.smartStorageLimitMb > 0) {
-                            downloadManager.enforceSmartStorageCap(prefs.smartStorageLimitMb.toLong() * 1024L * 1024L)
-                        }
                         val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
                         val prefix = if (isShort) "Short" else "Video"
                         val safeStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
@@ -873,6 +914,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         if (announce) {
                             _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
                         }
+                    } else if (isSmartCapActive) {
+                        // Video too big for remaining storage — let smaller videos/Shorts fill the budget
+                        autoQueuedVideoIds.remove(vid)
                     }
                 }.onFailure {
                     // Allow retry on later scan if resolution temporarily failed
@@ -1204,11 +1248,12 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setSmartStorageLimitMb(limitMb: Int) {
+        storageCapNotified = false
         viewModelScope.launch {
             prefsStore.setSmartStorageLimitMb(limitMb)
             if (limitMb > 0) {
                 downloadManager.enforceSmartStorageCap(limitMb.toLong() * 1024L * 1024L)
-                _statusBanner.value = "Smart Storage limit: ${if (limitMb >= 1024) "${limitMb / 1024} GB" else "$limitMb MB"}"
+                _statusBanner.value = "Smart Storage limit: ${if (limitMb >= 1024) "${limitMb / 1024} GB" else "$limitMb MB"} — fills with max videos that fit"
             } else {
                 _statusBanner.value = "Smart Storage limit: Unlimited"
             }
@@ -1279,6 +1324,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearAutoSavedOfflineFiles() {
+        storageCapNotified = false
+        autoQueuedVideoIds.clear()
         val count = downloadManager.clearAutoSavedDownloads()
         _statusBanner.value = if (count > 0) {
             "Cleared $count auto-saved offline file(s)"
@@ -1288,6 +1335,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearAllOfflineFiles() {
+        storageCapNotified = false
+        autoQueuedVideoIds.clear()
         val count = downloadManager.clearAllCompletedDownloads()
         _statusBanner.value = if (count > 0) {
             "Cleared $count offline download(s)"

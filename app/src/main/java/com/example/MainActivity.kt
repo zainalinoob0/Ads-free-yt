@@ -124,6 +124,8 @@ import com.example.streamforge.ui.screens.OfflineLibraryScreen
 import com.example.streamforge.ui.screens.WebCommandType
 import com.example.streamforge.ui.screens.YOUTUBE_MUSIC_HOME_URL
 import com.example.streamforge.ui.screens.YouTubeScreen
+import com.example.streamforge.ui.screens.hideSystemBarsForImmersive
+import com.example.streamforge.ui.screens.showSystemBarsAfterImmersive
 import com.example.ui.theme.StreamForgeTheme
 import java.io.File
 import kotlin.math.roundToInt
@@ -142,6 +144,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: StreamForgeViewModel by viewModels()
     private var isInPip by mutableStateOf(false)
     private var pipReceiverRegistered = false
+    private var immersivePlaybackActive = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -292,6 +295,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun syncImmersiveBars() {
+        val prefs = viewModel.preferences.value
+        val tab = viewModel.selectedTab.value
+        val playing = viewModel.isMediaPlaying.value
+        val onWatchOrShort = viewModel.isWatchOrShortsPage.value
+        val shouldHide = !isInPip && playing && onWatchOrShort && (tab == MainTab.VIDEO || tab == MainTab.MUSIC)
+        if (shouldHide != immersivePlaybackActive) {
+            immersivePlaybackActive = shouldHide
+            if (shouldHide) {
+                hideSystemBarsForImmersive(window)
+            } else {
+                showSystemBarsAfterImmersive(window)
+            }
+        } else if (shouldHide && prefs.pipEnabled) {
+            hideSystemBarsForImmersive(window)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && immersivePlaybackActive && !isInPip) {
+            hideSystemBarsForImmersive(window)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val prefs = viewModel.preferences.value
+        if (isInPip || canEnterPipNow() || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
+            listOf(80L, 280L, 650L).forEach { delayMs ->
+                window?.decorView?.postDelayed({
+                    viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+                }, delayMs)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val prefs = viewModel.preferences.value
+        if (isInPip || (prefs.backgroundPlayEnabled && viewModel.isMediaPlaying.value)) {
+            viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+            window?.decorView?.postDelayed({
+                viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+            }, 300L)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPip && canEnterPipNow()) {
@@ -305,8 +356,17 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPip = isInPictureInPictureMode
+        syncImmersiveBars()
         if (isInPictureInPictureMode) {
+            // Immediately nudge WebView to keep playing and update PiP icon to Pause
+            viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
             syncPipParams()
+            listOf(180L, 520L, 1000L).forEach { delayMs ->
+                window?.decorView?.postDelayed({
+                    viewModel.sendWebCommand(WebCommandType.RESUME_IF_ACTIVE)
+                    syncPipParams()
+                }, delayMs)
+            }
         }
     }
 
@@ -422,11 +482,20 @@ private fun StreamForgeRoot(
         }
     }
 
-    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort) {
+    LaunchedEffect(selectedTab, prefs.pipEnabled, prefs.pipSeekSeconds, isMediaPlaying, isWatchOrShortsPage, isPlayingShort, isInPip) {
         if (selectedTab == MainTab.MUSIC) {
             hasOpenedMusic = true
         }
         onSyncPip()
+        (context as? MainActivity)?.let { act ->
+            val shouldHide = !isInPip && isMediaPlaying && isWatchOrShortsPage &&
+                (selectedTab == MainTab.VIDEO || selectedTab == MainTab.MUSIC)
+            if (shouldHide) {
+                hideSystemBarsForImmersive(act.window)
+            } else if (!isInPip) {
+                showSystemBarsAfterImmersive(act.window)
+            }
+        }
     }
 
     val notificationLauncher = rememberLauncherForActivityResult(

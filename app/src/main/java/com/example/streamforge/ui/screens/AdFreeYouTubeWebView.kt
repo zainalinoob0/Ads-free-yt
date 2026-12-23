@@ -5,8 +5,11 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -56,11 +59,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
@@ -97,6 +103,7 @@ enum class WebCommandType {
     SEEK_FORWARD_5,
     SEEK_FORWARD_10,
     SEEK_FORWARD_15,
+    RESUME_IF_ACTIVE,
 }
 
 data class WebCommandEvent(
@@ -202,35 +209,38 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
           Object.defineProperty(document, 'hidden', {
             configurable: true,
             get() {
-              if (window.__sfBackgroundPlay) return false;
+              if (window.__sfBackgroundPlay || window.__sfInPipMode) return false;
               return origHiddenDesc && origHiddenDesc.get ? origHiddenDesc.get.call(this) : false;
             },
           });
           Object.defineProperty(document, 'webkitHidden', {
             configurable: true,
             get() {
-              if (window.__sfBackgroundPlay) return false;
+              if (window.__sfBackgroundPlay || window.__sfInPipMode) return false;
               return origWebkitHiddenDesc && origWebkitHiddenDesc.get ? origWebkitHiddenDesc.get.call(this) : false;
             },
           });
           Object.defineProperty(document, 'visibilityState', {
             configurable: true,
             get() {
-              if (window.__sfBackgroundPlay) return 'visible';
+              if (window.__sfBackgroundPlay || window.__sfInPipMode) return 'visible';
               return origVisDesc && origVisDesc.get ? origVisDesc.get.call(this) : 'visible';
             },
           });
         } catch (_) {}
 
         const blockVisEvent = function(e) {
-          if (window.__sfBackgroundPlay) {
+          if (window.__sfBackgroundPlay || window.__sfInPipMode) {
             e.stopImmediatePropagation();
             e.stopPropagation();
           }
         };
         document.addEventListener('visibilitychange', blockVisEvent, true);
         document.addEventListener('webkitvisibilitychange', blockVisEvent, true);
+        document.addEventListener('freeze', blockVisEvent, true);
         window.addEventListener('pagehide', blockVisEvent, true);
+        window.addEventListener('blur', blockVisEvent, true);
+        document.addEventListener('blur', blockVisEvent, true);
       } else {
         if (window.__sfBlockAds && window.ytInitialPlayerResponse) {
           stripPlayerAds(window.ytInitialPlayerResponse);
@@ -561,16 +571,39 @@ private fun buildNouTubeInjectionJs(
         } catch (_) {}
       }
 
+      window.__sfEnsurePlaying = function(forceUserOverride) {
+        try {
+          if (forceUserOverride) window.__sfUserPaused = false;
+          if (window.__sfUserPaused) return;
+          const v = getActiveVideo();
+          if (!v || v.ended) return;
+          if (!window.__sfAdActive) {
+            if (v.muted) v.muted = false;
+            if (v.volume === 0) v.volume = 1;
+          }
+          if (v.paused) {
+            v.play().catch(() => {});
+          }
+          reportPlayingState();
+        } catch (_) {}
+      };
+
       window.__sfSetPipMode = function(enabled) {
         try {
+          window.__sfInPipMode = !!enabled;
           const isShort = location.pathname.indexOf('/shorts') === 0;
           if (enabled) {
+            window.__sfBackgroundTransitionUntil = Date.now() + 3000;
+            if (window.__sfWasPlayingBeforeFs) {
+              window.__sfUserPaused = false;
+            }
             document.documentElement.classList.add('sf-pip-mode');
             document.body.classList.add('sf-pip-mode');
             if (isShort) document.body.classList.add('sf-pip-short');
             else document.body.classList.remove('sf-pip-short');
-            const v = document.querySelector('video');
-            if (v && v.paused) v.play().catch(() => {});
+            [0, 120, 320, 600, 1000, 1600].forEach(ms => {
+              setTimeout(() => { window.__sfEnsurePlaying(false); }, ms);
+            });
           } else {
             document.documentElement.classList.remove('sf-pip-mode');
             document.body.classList.remove('sf-pip-mode');
@@ -581,9 +614,9 @@ private fun buildNouTubeInjectionJs(
 
       window.__sfResumeIfWasPlaying = function() {
         try {
-          if (window.__sfWasPlayingBeforeFs) {
-            const v = document.querySelector('video');
-            if (v && v.paused) v.play().catch(() => {});
+          if (window.__sfWasPlayingBeforeFs && !window.__sfUserPaused) {
+            window.__sfBackgroundTransitionUntil = Date.now() + 2500;
+            window.__sfEnsurePlaying(false);
           }
         } catch (_) {}
       };
@@ -601,13 +634,16 @@ private fun buildNouTubeInjectionJs(
           const v = getActiveVideo();
           if (!v) return;
           if (v.paused || v.ended) {
+            window.__sfUserPaused = false;
             v.muted = false;
             if (v.volume === 0) v.volume = 1;
             v.play().catch(() => {});
           } else {
+            window.__sfUserPaused = true;
             v.pause();
           }
           setTimeout(reportPlayingState, 80);
+          setTimeout(reportPlayingState, 250);
         } catch (_) {}
       };
 
@@ -786,9 +822,32 @@ private fun buildNouTubeInjectionJs(
 
       if (!window.__sfLoopStarted) {
         window.__sfLoopStarted = true;
-        document.addEventListener('play', () => { reportPlayingState(); forceUnmuteIfNotAd(false); }, true);
-        document.addEventListener('playing', () => { reportPlayingState(); forceUnmuteIfNotAd(false); }, true);
-        document.addEventListener('pause', reportPlayingState, true);
+        document.addEventListener('play', () => {
+          window.__sfUserPaused = false;
+          reportPlayingState();
+          forceUnmuteIfNotAd(false);
+        }, true);
+        document.addEventListener('playing', () => {
+          window.__sfUserPaused = false;
+          reportPlayingState();
+          forceUnmuteIfNotAd(false);
+        }, true);
+        document.addEventListener('pause', (e) => {
+          try {
+            const target = e && e.target;
+            const guardActive = (window.__sfInPipMode || Date.now() < (window.__sfBackgroundTransitionUntil || 0)) && !window.__sfUserPaused;
+            if (guardActive && target && target.tagName === 'VIDEO' && !target.ended && window.__sfWasPlayingBeforeFs) {
+              [60, 220, 520].forEach(ms => {
+                setTimeout(() => {
+                  if (!window.__sfUserPaused && target.paused && !target.ended) {
+                    target.play().catch(() => {});
+                  }
+                }, ms);
+              });
+            }
+          } catch (_) {}
+          reportPlayingState();
+        }, true);
         document.addEventListener('ended', reportPlayingState, true);
         document.addEventListener('loadedmetadata', () => forceUnmuteIfNotAd(false), true);
         document.addEventListener('loadeddata', () => forceUnmuteIfNotAd(false), true);
@@ -811,6 +870,7 @@ private fun buildNouTubeInjectionJs(
           try {
             const player = document.querySelector('.html5-video-player');
             const adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+            window.__sfAdActive = adActive;
             if (window.__sfBlockAds) {
               const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button');
               if (skipBtn) skipBtn.click();
@@ -873,6 +933,43 @@ private fun normalizeUrlForCompare(raw: String?): String {
     return raw.substringBefore('#').trimEnd('/')
 }
 
+@Suppress("DEPRECATION")
+fun hideSystemBarsForImmersive(window: Window) {
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val lp = window.attributes
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        window.attributes = lp
+    }
+    window.addFlags(
+        WindowManager.LayoutParams.FLAG_FULLSCREEN or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+    )
+    WindowInsetsControllerCompat(window, window.decorView).apply {
+        hide(WindowInsetsCompat.Type.systemBars())
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+    window.decorView.systemUiVisibility = (
+        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            or View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        )
+}
+
+@Suppress("DEPRECATION")
+fun showSystemBarsAfterImmersive(window: Window) {
+    window.clearFlags(
+        WindowManager.LayoutParams.FLAG_FULLSCREEN or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+    )
+    WindowInsetsControllerCompat(window, window.decorView)
+        .show(WindowInsetsCompat.Type.systemBars())
+    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AdFreeYouTubeWebView(
@@ -925,12 +1022,7 @@ fun AdFreeYouTubeWebView(
         }
     }
 
-    LaunchedEffect(isInPip, webViewRef) {
-        val flag = if (isInPip) "true" else "false"
-        webViewRef?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode($flag);", null)
-    }
-
-    fun exitFullscreen() {
+    fun exitFullscreen(restoreBars: Boolean = true) {
         fullscreenLocked = false
         showFullscreenUnlockPill = true
         customFullscreenCallback?.onCustomViewHidden()
@@ -938,8 +1030,9 @@ fun AdFreeYouTubeWebView(
         customFullscreenCallback = null
         activity?.let { act ->
             act.requestedOrientation = previousOrientation
-            WindowInsetsControllerCompat(act.window, act.window.decorView)
-                .show(WindowInsetsCompat.Type.systemBars())
+            if (restoreBars && !isVideoPlaying) {
+                showSystemBarsAfterImmersive(act.window)
+            }
         }
         webViewRef?.let { wv ->
             listOf(120L, 350L, 700L).forEach { delayMs ->
@@ -947,6 +1040,24 @@ fun AdFreeYouTubeWebView(
                     wv.evaluateJavascript("if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();", null)
                 }, delayMs)
             }
+        }
+    }
+
+    LaunchedEffect(isInPip, webViewRef) {
+        val wv = webViewRef
+        wv?.inPipMode = isInPip
+        if (isInPip) {
+            if (customFullscreenView != null) {
+                exitFullscreen(restoreBars = false)
+            }
+            wv?.resumeTimers()
+            val delays = listOf(0L, 120L, 350L, 700L, 1200L)
+            delays.forEach { d ->
+                if (d > 0L) delay(d)
+                wv?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode(true);", null)
+            }
+        } else {
+            wv?.evaluateJavascript("if (window.__sfSetPipMode) window.__sfSetPipMode(false);", null)
         }
     }
 
@@ -1038,6 +1149,13 @@ fun AdFreeYouTubeWebView(
             }
             WebCommandType.SEEK_FORWARD_15 -> {
                 wv.evaluateJavascript("if (window.__sfSeekBy) window.__sfSeekBy(15);", null)
+            }
+            WebCommandType.RESUME_IF_ACTIVE -> {
+                wv.resumeTimers()
+                wv.evaluateJavascript(
+                    "if (window.__sfBackgroundTransitionUntil !== undefined) window.__sfBackgroundTransitionUntil = Date.now() + 3000; if (window.__sfResumeIfWasPlaying) window.__sfResumeIfWasPlaying();",
+                    null,
+                )
             }
         }
     }
@@ -1201,10 +1319,7 @@ fun AdFreeYouTubeWebView(
                             activity?.let { act ->
                                 previousOrientation = act.requestedOrientation
                                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                WindowInsetsControllerCompat(act.window, act.window.decorView).apply {
-                                    hide(WindowInsetsCompat.Type.systemBars())
-                                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                                }
+                                hideSystemBarsForImmersive(act.window)
                             }
                         }
 
@@ -1362,6 +1477,28 @@ fun AdFreeYouTubeWebView(
                     unlockRevealCounter += 1
                 } else {
                     exitFullscreen()
+                }
+            }
+
+            // Apply sticky immersive mode directly to the Dialog's own Window so status bar
+            // (time, battery, signal) and navigation buttons stay completely hidden!
+            val dialogHostView = LocalView.current
+            DisposableEffect(dialogHostView, activity) {
+                val dialogWindow = (dialogHostView.parent as? DialogWindowProvider)?.window
+                val applyImmersive = {
+                    dialogWindow?.let(::hideSystemBarsForImmersive)
+                    activity?.window?.let(::hideSystemBarsForImmersive)
+                }
+                applyImmersive()
+                dialogHostView.post { applyImmersive() }
+                val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+                    if (hasFocus) applyImmersive()
+                }
+                dialogHostView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+                onDispose {
+                    runCatching {
+                        dialogHostView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+                    }
                 }
             }
 

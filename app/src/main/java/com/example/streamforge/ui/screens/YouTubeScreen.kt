@@ -108,8 +108,9 @@ fun YouTubeScreen(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-                contentPadding = PaddingValues(start = 10.dp, end = 98.dp, top = 4.dp, bottom = 4.dp),
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(end = 60.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
