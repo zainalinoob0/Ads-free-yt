@@ -171,6 +171,7 @@ data class PluginInfo(
     val blockRules: List<String> = emptyList(),
     val resolveRewrites: List<PluginRuleRewrite> = emptyList(),
     val downloadSchemes: List<String> = emptyList(),
+    val customCss: String = "",
     val scriptPreview: String = "",
     val installDirPath: String = "",
     val installedAtMs: Long = System.currentTimeMillis(),

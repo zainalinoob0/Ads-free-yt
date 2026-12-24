@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
@@ -140,6 +141,7 @@ fun HubScreen(
     onRemoveTorrent: (String) -> Unit,
     onLoadDemoWebSeed: () -> Unit,
     onImportPlugin: (Uri) -> Unit,
+    onImportPluginUrl: (String) -> Unit,
     onInstallSamplePlugin: () -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
     onRemovePlugin: (String) -> Unit,
@@ -342,6 +344,7 @@ fun HubScreen(
                 plugins = plugins,
                 lastHookLog = lastHookLog,
                 onImportPlugin = onImportPlugin,
+                onImportPluginUrl = onImportPluginUrl,
                 onInstallSamplePlugin = onInstallSamplePlugin,
                 onTogglePlugin = onTogglePlugin,
                 onRemovePlugin = onRemovePlugin,
@@ -399,10 +402,12 @@ private fun PluginsSection(
     plugins: List<PluginInfo>,
     lastHookLog: String?,
     onImportPlugin: (Uri) -> Unit,
+    onImportPluginUrl: (String) -> Unit,
     onInstallSamplePlugin: () -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
     onRemovePlugin: (String) -> Unit,
 ) {
+    var extensionUrlInput by remember { mutableStateOf("") }
     val pluginPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -432,10 +437,69 @@ private fun PluginsSection(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Universal safe mode: import .sfplugin, .zip (including nested folders), .json, .js, .txt, .hosts, or plain rule lists. Executable .dex, .jar, .so & .apk binaries are blocked.",
+                        text = "Extensions safe mode: import a .zip, .sfplugin, .json, .css, .js rules, .txt, .hosts file, or paste an https:// link. WebExtension CSS themes, filter rules & URL rewrites apply instantly. Executables (.dex, .jar, .so, .apk) are blocked.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Install Extension from Link",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = extensionUrlInput,
+                            onValueChange = { extensionUrlInput = it },
+                            placeholder = { Text("https://.../extension.zip or .css", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("plugin_url_input"),
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = extensionUrlInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onImportPluginUrl(trimmed)
+                                    extensionUrlInput = ""
+                                }
+                            },
+                            enabled = extensionUrlInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.testTag("plugin_url_install_btn"),
+                        ) {
+                            Text("Install", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }
@@ -448,24 +512,26 @@ private fun PluginsSection(
                 Button(
                     onClick = { pluginPicker.launch(arrayOf("*/*")) },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.3f)
                         .testTag("plugin_import_button"),
                 ) {
                     Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Import Plugin File")
+                    Text("Import ZIP / File", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = onInstallSamplePlugin,
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.9f)
                         .testTag("plugin_install_sample_button"),
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Sample Plugin")
+                    Text("Sample", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -491,8 +557,8 @@ private fun PluginsSection(
             item {
                 EmptyStateCard(
                     icon = Icons.Filled.Extension,
-                    title = "No plugins installed",
-                    message = "Import any .sfplugin, .zip, .json, .js, .txt, or .hosts rule file — or install the built-in CleanStream Shield sample to add custom filters and resolvers.",
+                    title = "No extensions installed",
+                    message = "Paste an https:// extension link, import a .zip / .sfplugin / .css / .json / .js / .hosts file, or try the built-in CleanStream Shield sample.",
                     accent = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -552,6 +618,12 @@ private fun PluginsSection(
                                 text = "${plugin.blockRules.size} RULES",
                                 color = MaterialTheme.colorScheme.tertiary,
                             )
+                            if (plugin.customCss.isNotBlank()) {
+                                StatusPill(
+                                    text = "CSS",
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
                         }
                         if (plugin.scriptPreview.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
@@ -1374,29 +1446,42 @@ private fun DownloadsSection(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 OutlinedButton(
                                     onClick = { onPlay(item) },
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("download_play_offline_${item.id}"),
                                 ) {
                                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (isAudio) "Play Audio" else "Play Offline")
+                                    Text(
+                                        text = "Play",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 if (!isAudio) {
                                     OutlinedButton(
                                         onClick = { onExtractAudio(item) },
                                         shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("download_extract_audio_${item.id}"),
                                     ) {
                                         Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("To Audio", maxLines = 1)
+                                        Text(
+                                            text = "Audio",
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                                 IconButton(

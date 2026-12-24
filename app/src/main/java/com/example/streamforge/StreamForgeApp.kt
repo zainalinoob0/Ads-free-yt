@@ -49,7 +49,7 @@ class StreamForgeApp : Application() {
             .followRedirects(true)
             .build()
 
-        pluginLoader = PluginLoader(this, adBlockInterceptor)
+        pluginLoader = PluginLoader(this, adBlockInterceptor, okHttpClient)
         innerTube = InnerTube(okHttpClient)
         rssFeedClient = RssFeedClient(okHttpClient)
         torrentStreamServer = TorrentStreamServer(okHttpClient, preferredPort = 8888)

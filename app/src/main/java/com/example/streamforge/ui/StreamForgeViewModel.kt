@@ -263,6 +263,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 adBlock.setHtmlStripEnabled(prefs.htmlStripEnabled)
             }
         }
+        com.example.streamforge.ui.screens.ActiveWebViewController.extensionCssProvider = {
+            pluginLoader.onCustomCss()
+        }
         com.example.streamforge.live.LiveBroadcastService.onRecordingCompleted = { file, title ->
             downloadManager.registerCompletedLocalFile(file, title)
             _statusBanner.value = "Live recording saved to Downloaded Videos: $title"
@@ -586,18 +589,53 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun importSfPlugin(uri: Uri) {
         viewModelScope.launch {
             pluginLoader.importSfPlugin(uri)
-                .onSuccess { p -> _statusBanner.value = "Imported plugin '${p.name}' v${p.version}" }
-                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Invalid .sfplugin" }
+                .onSuccess { p ->
+                    if (p.customCss.isNotBlank()) {
+                        _youtubeReloadToken.value += 1
+                        _musicReloadToken.value += 1
+                    }
+                    _statusBanner.value = "Installed extension '${p.name}' v${p.version}"
+                }
+                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Invalid extension file" }
+        }
+    }
+
+    fun importExtensionFromUrl(rawUrl: String) {
+        viewModelScope.launch {
+            pluginLoader.importFromUrl(rawUrl)
+                .onSuccess { p ->
+                    if (p.customCss.isNotBlank()) {
+                        _youtubeReloadToken.value += 1
+                        _musicReloadToken.value += 1
+                    }
+                    _statusBanner.value = "Installed extension '${p.name}' v${p.version}"
+                }
+                .onFailure { err -> _statusBanner.value = err.localizedMessage ?: "Failed to install extension link" }
         }
     }
 
     fun installSamplePlugin() {
         pluginLoader.installSamplePlugin()
-        _statusBanner.value = "Installed CleanStream Shield sample plugin"
+        _statusBanner.value = "Installed CleanStream Shield sample extension"
     }
 
-    fun togglePlugin(id: String, enabled: Boolean) = pluginLoader.togglePlugin(id, enabled)
-    fun removePlugin(id: String) = pluginLoader.removePlugin(id)
+    fun togglePlugin(id: String, enabled: Boolean) {
+        val hasCss = pluginLoader.plugins.value.firstOrNull { it.id == id }?.customCss?.isNotBlank() == true
+        pluginLoader.togglePlugin(id, enabled)
+        if (hasCss) {
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+        }
+    }
+
+    fun removePlugin(id: String) {
+        val hasCss = pluginLoader.plugins.value.firstOrNull { it.id == id }?.customCss?.isNotBlank() == true
+        pluginLoader.removePlugin(id)
+        if (hasCss) {
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+        }
+    }
 
     fun enqueueDownload(
         url: String,

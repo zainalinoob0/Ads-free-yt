@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -21,15 +23,22 @@ import java.util.UUID
 import java.util.zip.ZipInputStream
 
 /**
- * Safe declarative plugin loader accepting .sfplugin, .zip, .json, .js, .txt, .hosts,
- * .list, .conf, or any plain-text rule file.
+ * Safe declarative extension/plugin loader accepting .zip, .sfplugin, .json, .css, .js rules,
+ * .txt, .hosts, .list, .conf, or any plain-text rule file (via local file or https:// link).
  * For security and Play policy compliance, executable native/bytecode entries
  * (.dex, .jar, .so, .apk) are strictly rejected.
  */
 class PluginLoader(
     private val context: Context,
     private val adBlockInterceptor: AdBlockInterceptor,
+    private val httpClient: OkHttpClient? = null,
 ) : PluginApi {
+
+    private companion object {
+        const val MAX_PACKAGE_BYTES = 10L * 1024L * 1024L
+        const val MAX_PLUGIN_CSS_BYTES = 32 * 1024
+        const val MAX_TOTAL_CSS_BYTES = 128 * 1024
+    }
 
     private val pluginsRootDir: File = File(context.filesDir, "plugins").apply { mkdirs() }
     private val registryFile: File = File(pluginsRootDir, "registry.json")
@@ -53,26 +62,116 @@ class PluginLoader(
                 error("Rejected executable file ($fileName). Only declarative plugin/rule files are allowed.")
             }
 
-            val rawBytes = readBoundedBytes(uri, maxBytes = 10L * 1024L * 1024L)
+            val rawBytes = readBoundedBytes(uri, maxBytes = MAX_PACKAGE_BYTES)
                 ?: error("Unable to open selected plugin file")
-            val isZip = lowerName.endsWith(".sfplugin") ||
-                lowerName.endsWith(".zip") ||
-                (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte())
-
-            val info = if (isZip) {
-                importFromZipBytes(rawBytes, fileName)
-            } else {
-                importFromPlainFile(rawBytes.toString(Charsets.UTF_8), fileName)
-            }
-
-            _plugins.update { existing ->
-                listOf(info) + existing.filterNot { it.name.equals(info.name, ignoreCase = true) }
-            }
-            persistRegistry()
-            syncFilterRules()
-            _lastHookLog.value = "Imported '${info.name}' v${info.version} (${info.blockRules.size} filter rule(s), ${info.resolveRewrites.size} rewrite(s))"
-            info
+            installFromBytes(rawBytes, fileName)
         }
+    }
+
+    suspend fun importFromUrl(rawUrl: String): Result<PluginInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedUrl = normalizeExtensionUrl(rawUrl)
+                ?: error("Enter a valid https:// extension link")
+            val urlPathName = normalizedUrl.substringBefore('?').substringBefore('#')
+                .substringAfterLast('/').ifBlank { "remote_extension" }
+            if (isBlockedExecutableName(urlPathName.lowercase())) {
+                error("Rejected executable link ($urlPathName). Only declarative extension/rule files are allowed.")
+            }
+
+            val client = httpClient ?: OkHttpClient()
+            val request = Request.Builder()
+                .url(normalizedUrl)
+                .header("User-Agent", "AloneTube/1.0 (ExtensionImporter)")
+                .build()
+
+            val (bytes, resolvedFileName) = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Download failed (HTTP ${response.code}). Check the extension link.")
+                }
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (contentType.contains("android.package-archive") || contentType.contains("java-archive")) {
+                    error("Rejected executable download ($contentType). Only declarative extensions are allowed.")
+                }
+                val dispositionName = extractContentDispositionFileName(response.header("Content-Disposition"))
+                val finalName = dispositionName?.takeIf { it.isNotBlank() } ?: urlPathName
+                if (isBlockedExecutableName(finalName.lowercase())) {
+                    error("Rejected executable file ($finalName). Only declarative extensions are allowed.")
+                }
+                val body = response.body ?: error("Extension link returned an empty response")
+                val declaredLen = body.contentLength()
+                if (declaredLen > MAX_PACKAGE_BYTES) {
+                    error("Extension package exceeds 10 MB safety limit")
+                }
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0L
+                body.byteStream().use { stream ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_PACKAGE_BYTES) {
+                            error("Extension package exceeds 10 MB safety limit")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                }
+                val data = out.toByteArray()
+                if (data.isEmpty()) error("Extension link returned an empty file")
+                data to finalName
+            }
+
+            installFromBytes(bytes, resolvedFileName)
+        }
+    }
+
+    private fun installFromBytes(rawBytes: ByteArray, fileName: String): PluginInfo {
+        val lowerName = fileName.lowercase()
+        val isZip = lowerName.endsWith(".sfplugin") ||
+            lowerName.endsWith(".zip") ||
+            lowerName.endsWith(".xpi") ||
+            (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte())
+
+        val info = if (isZip) {
+            importFromZipBytes(rawBytes, fileName)
+        } else {
+            importFromPlainFile(rawBytes.toString(Charsets.UTF_8), fileName)
+        }
+
+        _plugins.update { existing ->
+            listOf(info) + existing.filterNot { it.name.equals(info.name, ignoreCase = true) }
+        }
+        persistRegistry()
+        syncFilterRules()
+        val cssNote = if (info.customCss.isNotBlank()) ", CSS theme" else ""
+        _lastHookLog.value = "Installed '${info.name}' v${info.version} (${info.blockRules.size} rule(s), ${info.resolveRewrites.size} rewrite(s)$cssNote)"
+        return info
+    }
+
+    private fun normalizeExtensionUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val githubBlob = Regex("""^https://github\.com/([^/]+)/([^/]+)/blob/(.+)$""", RegexOption.IGNORE_CASE)
+            .matchEntire(trimmed)
+        val candidate = if (githubBlob != null) {
+            val (owner, repo, rest) = githubBlob.destructured
+            "https://raw.githubusercontent.com/$owner/$repo/$rest"
+        } else {
+            trimmed
+        }
+        return candidate.takeIf { SourceDetector.isSafeWebUrl(it) }
+    }
+
+    private fun extractContentDispositionFileName(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val match = Regex("""filename\*?=(?:UTF-8''|")?([^";\r\n]+)""", RegexOption.IGNORE_CASE).find(header)
+            ?: return null
+        return runCatching { java.net.URLDecoder.decode(match.groupValues[1].trim('"'), "UTF-8") }
+            .getOrDefault(match.groupValues[1].trim('"'))
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+            .takeIf { it.isNotBlank() }
     }
 
     private fun importFromZipBytes(rawBytes: ByteArray, archiveName: String): PluginInfo {
@@ -134,20 +233,58 @@ class PluginLoader(
             val defaultName = archiveName.substringBeforeLast('.').ifBlank { "Imported Plugin" }
             val name = manifest?.optString("name")?.trim()?.takeIf { it.isNotBlank() } ?: defaultName
             val version = manifest?.optString("version", "1.0.0") ?: "1.0.0"
-            val author = manifest?.optString("author", "External") ?: "External"
+            val author = manifest?.optString("author")?.takeIf { it.isNotBlank() }
+                ?: manifest?.optJSONObject("developer")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: "External"
             val description = manifest?.optString("description", "Imported from $archiveName")
                 ?: "Imported from $archiveName"
             val entryFileName = manifest?.optString("entry")?.takeIf { it.isNotBlank() }
-                ?: allFiles.firstOrNull { it.extension.equals("js", true) || it.extension.equals("json", true) }?.name
+                ?: allFiles.firstOrNull {
+                    it.extension.equals("js", true) ||
+                        it.extension.equals("json", true) ||
+                        it.extension.equals("css", true)
+                }?.name
                 ?: "rules.txt"
 
             val blockRules = mutableListOf<String>()
             val rewrites = mutableListOf<PluginRuleRewrite>()
             val schemes = mutableListOf<String>()
             val hooks = manifest?.optJSONArray("hooks").toStringList().toMutableList()
+            val cssBuilder = StringBuilder()
+            val seenCssPaths = mutableSetOf<String>()
+
+            fun appendCssBounded(css: String) {
+                val cleaned = css.trim()
+                if (cleaned.isEmpty() || cssBuilder.length >= MAX_PLUGIN_CSS_BYTES) return
+                val remaining = MAX_PLUGIN_CSS_BYTES - cssBuilder.length
+                if (cssBuilder.isNotEmpty()) cssBuilder.append("\n\n")
+                cssBuilder.append(cleaned.take(remaining))
+            }
 
             if (manifest != null) {
                 parseDeclarativeRules(manifest, blockRules, rewrites, schemes)
+                val manifestCss = manifest.optString("customCss").ifBlank { manifest.optString("css") }
+                if (manifestCss.isNotBlank()) appendCssBounded(manifestCss)
+
+                // Support WebExtension manifest.json content_scripts[].css (safe styles only, never executes JS)
+                val contentScripts = manifest.optJSONArray("content_scripts")
+                if (contentScripts != null) {
+                    val canonicalRoot = contentRoot.canonicalPath + File.separator
+                    for (i in 0 until contentScripts.length()) {
+                        val cs = contentScripts.optJSONObject(i) ?: continue
+                        val cssArr = cs.optJSONArray("css") ?: continue
+                        for (j in 0 until cssArr.length()) {
+                            val relPath = cssArr.optString(j).trim().trimStart('/')
+                            if (relPath.isEmpty()) continue
+                            val cssFile = File(contentRoot, relPath)
+                            if (cssFile.exists() && cssFile.isFile && cssFile.canonicalPath.startsWith(canonicalRoot)) {
+                                if (seenCssPaths.add(cssFile.canonicalPath)) {
+                                    runCatching { appendCssBounded(cssFile.readText()) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             var preview = ""
@@ -158,6 +295,12 @@ class PluginLoader(
                 when (ext) {
                     "json" -> if (file != manifestFile) {
                         parseJsonFlexible(text, blockRules, rewrites, schemes)
+                    }
+                    "css" -> {
+                        if (preview.isBlank()) preview = text.take(800)
+                        if (seenCssPaths.add(file.canonicalPath)) {
+                            appendCssBounded(text)
+                        }
                     }
                     "js", "mjs", "cjs" -> {
                         if (preview.isBlank()) preview = text.take(800)
@@ -170,12 +313,14 @@ class PluginLoader(
                 }
             }
 
+            val customCss = cssBuilder.toString().trim()
             if (preview.isBlank()) {
                 val entryFile = File(contentRoot, entryFileName)
                 if (entryFile.exists()) preview = runCatching { entryFile.readText().take(800) }.getOrDefault("")
+                if (preview.isBlank() && customCss.isNotBlank()) preview = customCss.take(800)
             }
 
-            val resolvedHooks = buildHooks(hooks, blockRules, rewrites, schemes)
+            val resolvedHooks = buildHooks(hooks, blockRules, rewrites, schemes, customCss.isNotBlank())
             val safeFolder = name.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifEmpty { "plugin" }
             val destDir = File(pluginsRootDir, safeFolder)
             if (destDir.exists()) destDir.deleteRecursively()
@@ -196,6 +341,7 @@ class PluginLoader(
                 blockRules = blockRules.distinct(),
                 resolveRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith },
                 downloadSchemes = schemes.distinct(),
+                customCss = customCss,
                 scriptPreview = preview,
                 installDirPath = destDir.absolutePath,
             )
@@ -208,7 +354,7 @@ class PluginLoader(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) error("Selected file is empty")
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        val baseName = fileName.substringBeforeLast('.').ifBlank { "Imported Plugin" }
+        val baseName = fileName.substringBeforeLast('.').ifBlank { "Imported Extension" }
 
         val blockRules = mutableListOf<String>()
         val rewrites = mutableListOf<PluginRuleRewrite>()
@@ -218,8 +364,11 @@ class PluginLoader(
         var version = "1.0.0"
         var author = "Imported File"
         var description = "Imported from $fileName"
+        var customCss = ""
 
-        if (ext == "json" || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        if (ext == "css") {
+            customCss = trimmed.take(MAX_PLUGIN_CSS_BYTES)
+        } else if (ext == "json" || trimmed.startsWith("{") || trimmed.startsWith("[")) {
             val obj = runCatching { JSONObject(trimmed) }.getOrNull()
             if (obj != null) {
                 obj.optString("name").trim().takeIf { it.isNotBlank() }?.let { name = it }
@@ -227,6 +376,7 @@ class PluginLoader(
                 obj.optString("author").trim().takeIf { it.isNotBlank() }?.let { author = it }
                 obj.optString("description").trim().takeIf { it.isNotBlank() }?.let { description = it }
                 hooks.addAll(obj.optJSONArray("hooks").toStringList())
+                customCss = obj.optString("customCss").ifBlank { obj.optString("css") }.trim().take(MAX_PLUGIN_CSS_BYTES)
                 parseDeclarativeRules(obj, blockRules, rewrites, schemes)
             } else {
                 parseJsonFlexible(trimmed, blockRules, rewrites, schemes)
@@ -240,8 +390,8 @@ class PluginLoader(
             extractLineRules(trimmed, blockRules)
         }
 
-        if (blockRules.isEmpty() && rewrites.isEmpty() && schemes.isEmpty()) {
-            error("No valid filter rules, rewrites, or downloader routes found in $fileName")
+        if (blockRules.isEmpty() && rewrites.isEmpty() && schemes.isEmpty() && customCss.isBlank()) {
+            error("No valid filter rules, CSS styles, rewrites, or downloader routes found in $fileName")
         }
 
         val safeFolder = name.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifEmpty { "plugin" }
@@ -255,12 +405,13 @@ class PluginLoader(
             author = author,
             description = description,
             entryFile = fileName,
-            hooks = buildHooks(hooks, blockRules, rewrites, schemes),
+            hooks = buildHooks(hooks, blockRules, rewrites, schemes, customCss.isNotBlank()),
             enabled = true,
             isBuiltInSample = false,
             blockRules = blockRules.distinct(),
             resolveRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith },
             downloadSchemes = schemes.distinct(),
+            customCss = customCss,
             scriptPreview = trimmed.take(800),
             installDirPath = destDir.absolutePath,
         )
@@ -271,6 +422,7 @@ class PluginLoader(
         blockRules: List<String>,
         rewrites: List<PluginRuleRewrite>,
         schemes: List<String>,
+        hasCss: Boolean,
     ): List<String> {
         val out = explicit.map { it.lowercase() }.toMutableSet()
         if (blockRules.isNotEmpty()) out.add("filter")
@@ -279,6 +431,7 @@ class PluginLoader(
             out.add("download")
         }
         if (schemes.isNotEmpty()) out.add("download")
+        if (hasCss) out.add("style")
         if (out.isEmpty()) {
             out.add("filter")
             out.add("resolve")
@@ -408,6 +561,13 @@ class PluginLoader(
             .filter { it.enabled && it.hooks.contains("filter") }
             .flatMap { it.blockRules }
             .distinct()
+
+    fun onCustomCss(): String {
+        val combined = _plugins.value
+            .filter { it.enabled && it.customCss.isNotBlank() }
+            .joinToString("\n\n") { it.customCss }
+        return combined.take(MAX_TOTAL_CSS_BYTES)
+    }
 
     override fun onDownload(url: String): String? {
         val active = _plugins.value.filter { it.enabled && it.hooks.contains("download") }
@@ -577,6 +737,7 @@ class PluginLoader(
                             blockRules = o.optJSONArray("blockRules").toStringList(),
                             resolveRewrites = rewrites,
                             downloadSchemes = o.optJSONArray("downloadSchemes").toStringList(),
+                            customCss = o.optString("customCss"),
                             scriptPreview = o.optString("scriptPreview"),
                             installDirPath = o.optString("installDirPath"),
                             installedAtMs = o.optLong("installedAtMs", System.currentTimeMillis()),
@@ -615,6 +776,7 @@ class PluginLoader(
                         .put("blockRules", JSONArray(p.blockRules))
                         .put("resolveRewrites", rArr)
                         .put("downloadSchemes", JSONArray(p.downloadSchemes))
+                        .put("customCss", p.customCss)
                         .put("scriptPreview", p.scriptPreview)
                         .put("installDirPath", p.installDirPath)
                         .put("installedAtMs", p.installedAtMs),

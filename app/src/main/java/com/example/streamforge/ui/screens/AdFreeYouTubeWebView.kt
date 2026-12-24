@@ -95,6 +95,8 @@ object ActiveWebViewController {
     private var musicWebViewRef: WeakReference<BackgroundWebView>? = null
     @Volatile
     private var onDirectPlaybackCallback: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)? = null
+    @Volatile
+    var extensionCssProvider: (() -> String)? = null
 
     fun register(isMusicMode: Boolean, webView: BackgroundWebView) {
         if (isMusicMode) musicWebViewRef = WeakReference(webView)
@@ -760,6 +762,10 @@ private fun buildNouTubeInjectionJs(
 
     if (prefs.customCss.isNotBlank()) {
         cssBuilder.append('\n').append(prefs.customCss)
+    }
+    val extensionCss = ActiveWebViewController.extensionCssProvider?.invoke().orEmpty()
+    if (extensionCss.isNotBlank()) {
+        cssBuilder.append('\n').append(extensionCss)
     }
 
     val quotedCss = JSONObject.quote(cssBuilder.toString())

@@ -956,6 +956,7 @@ private fun StreamForgeRoot(
                             if (sintel != null) viewModel.playCuratedStream(sintel, context)
                         },
                         onImportPlugin = viewModel::importSfPlugin,
+                        onImportPluginUrl = viewModel::importExtensionFromUrl,
                         onInstallSamplePlugin = viewModel::installSamplePlugin,
                         onTogglePlugin = viewModel::togglePlugin,
                         onRemovePlugin = viewModel::removePlugin,

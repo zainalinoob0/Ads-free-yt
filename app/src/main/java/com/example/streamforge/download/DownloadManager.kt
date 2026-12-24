@@ -491,127 +491,158 @@ class DownloadManager(
             }
         }.distinct()
 
-        var activeRes: okhttp3.Response? = null
-        var lastErr = "Download failed"
-        var offset = existingOffset
-        var curEtag = etag
-        var resetAfter416 = false
-        for (ua in uaCandidates) {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", ua)
-                .header("Accept", "*/*")
-            if (offset > 0L) {
-                reqBuilder.header("Range", "bytes=$offset-")
-                curEtag?.let { reqBuilder.header("If-Range", it) }
-            }
-            val res = httpClient.newCall(reqBuilder.build()).execute()
-            val code = res.code
-            if (res.isSuccessful || code == 206) {
-                activeRes = res
-                break
-            } else {
-                res.close()
-                if (code == 416 && !resetAfter416) {
-                    resetAfter416 = true
-                    runCatching { outFile.delete() }
-                    offset = 0L
-                    curEtag = null
-                    val freshReq = Request.Builder()
+        val maxTransientRetries = 3
+        val retryDelaysMs = longArrayOf(800L, 1600L, 2800L)
+        var transientAttempt = 0
+        var totalBytesKnown = -1L
+
+        while (true) {
+            val offsetStart = if (reportProgress && outFile.exists()) outFile.length() else existingOffset
+            var activeRes: okhttp3.Response? = null
+            var lastErr = "Download failed"
+            var offset = offsetStart
+            var curEtag = etag
+            var resetAfter416 = false
+
+            try {
+                for (ua in uaCandidates) {
+                    val reqBuilder = Request.Builder()
                         .url(url)
                         .header("User-Agent", ua)
                         .header("Accept", "*/*")
-                        .build()
-                    val retryRes = httpClient.newCall(freshReq).execute()
-                    if (retryRes.isSuccessful) {
-                        activeRes = retryRes
+                    if (offset > 0L) {
+                        reqBuilder.header("Range", "bytes=$offset-")
+                        curEtag?.let { reqBuilder.header("If-Range", it) }
+                    }
+                    val res = httpClient.newCall(reqBuilder.build()).execute()
+                    val code = res.code
+                    if (res.isSuccessful || code == 206) {
+                        activeRes = res
                         break
                     } else {
-                        lastErr = if (retryRes.code == 403) {
-                            "HTTP 403 Forbidden — access restricted by server"
-                        } else {
-                            "HTTP ${retryRes.code} ${retryRes.message}"
-                        }
-                        retryRes.close()
-                        error(lastErr)
-                    }
-                } else {
-                    lastErr = if (code == 403) {
-                        "HTTP 403 Forbidden — access restricted by server"
-                    } else {
-                        "HTTP $code ${res.message}"
-                    }
-                    error(lastErr)
-                }
-            }
-        }
-
-        val res = activeRes ?: error(lastErr)
-        res.use {
-            val body = res.body ?: error("Empty response body")
-            val isPartial = res.code == 206
-            val resEtag = res.header("ETag") ?: curEtag
-            val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
-
-            val totalBytes = if (isPartial) {
-                res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                    ?: (offset + body.contentLength())
-            } else {
-                body.contentLength()
-            }
-
-            val append = isPartial && offset > 0L
-            var downloaded = if (append) offset else 0L
-            var lastReport = System.currentTimeMillis()
-            var bytesSinceReport = 0L
-
-            if (reportProgress) {
-                updateItem(itemId) {
-                    it.copy(
-                        totalBytes = totalBytes,
-                        downloadedBytes = downloaded,
-                        etag = resEtag,
-                        supportsResume = acceptRanges,
-                    )
-                }
-            }
-
-            FileOutputStream(outFile, append).use { fos ->
-                body.byteStream().use { input ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        fos.write(buf, 0, read)
-                        downloaded += read
-                        bytesSinceReport += read
-
-                        if (reportProgress) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport >= 400L) {
-                                val elapsedSec = ((now - lastReport) / 1000.0).coerceAtLeast(0.1)
-                                val speed = (bytesSinceReport / elapsedSec).toLong()
-                                bytesSinceReport = 0L
-                                lastReport = now
-                                val updated = updateAndGet(itemId) {
-                                    it.copy(
-                                        downloadedBytes = downloaded,
-                                        totalBytes = totalBytes,
-                                        speedBytesPerSec = speed,
-                                        status = DownloadStatus.DOWNLOADING,
-                                    )
+                        res.close()
+                        if (code == 416 && !resetAfter416) {
+                            resetAfter416 = true
+                            runCatching { outFile.delete() }
+                            offset = 0L
+                            curEtag = null
+                            val freshReq = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", ua)
+                                .header("Accept", "*/*")
+                                .build()
+                            val retryRes = httpClient.newCall(freshReq).execute()
+                            if (retryRes.isSuccessful) {
+                                activeRes = retryRes
+                                break
+                            } else {
+                                lastErr = if (retryRes.code == 403) {
+                                    "HTTP 403 Forbidden — access restricted by server"
+                                } else {
+                                    "HTTP ${retryRes.code} ${retryRes.message}"
                                 }
-                                if (updated != null) {
-                                    saveMeta(updated)
-                                    postNotification(updated)
-                                    syncForegroundService()
+                                retryRes.close()
+                                error(lastErr)
+                            }
+                        } else {
+                            lastErr = if (code == 403) {
+                                "HTTP 403 Forbidden — access restricted by server"
+                            } else {
+                                "HTTP $code ${res.message}"
+                            }
+                            error(lastErr)
+                        }
+                    }
+                }
+
+                val res = activeRes ?: error(lastErr)
+                res.use {
+                    val body = res.body ?: error("Empty response body")
+                    val isPartial = res.code == 206
+                    val resEtag = res.header("ETag") ?: curEtag
+                    val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
+
+                    val totalBytes = if (isPartial) {
+                        res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
+                            ?: (offset + body.contentLength())
+                    } else {
+                        body.contentLength()
+                    }
+                    if (totalBytes > 0L) totalBytesKnown = totalBytes
+
+                    val append = isPartial && offset > 0L
+                    var downloaded = if (append) offset else 0L
+                    var lastReport = System.currentTimeMillis()
+                    var bytesSinceReport = 0L
+
+                    if (reportProgress) {
+                        updateItem(itemId) {
+                            it.copy(
+                                totalBytes = totalBytes,
+                                downloadedBytes = downloaded,
+                                etag = resEtag,
+                                supportsResume = acceptRanges,
+                            )
+                        }
+                    }
+
+                    FileOutputStream(outFile, append).use { fos ->
+                        body.byteStream().use { input ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                fos.write(buf, 0, read)
+                                downloaded += read
+                                bytesSinceReport += read
+
+                                if (reportProgress) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastReport >= 400L) {
+                                        val elapsedSec = ((now - lastReport) / 1000.0).coerceAtLeast(0.1)
+                                        val speed = (bytesSinceReport / elapsedSec).toLong()
+                                        bytesSinceReport = 0L
+                                        lastReport = now
+                                        val updated = updateAndGet(itemId) {
+                                            it.copy(
+                                                downloadedBytes = downloaded,
+                                                totalBytes = totalBytes,
+                                                speedBytesPerSec = speed,
+                                                status = DownloadStatus.DOWNLOADING,
+                                            )
+                                        }
+                                        if (updated != null) {
+                                            saveMeta(updated)
+                                            postNotification(updated)
+                                            syncForegroundService()
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    return HttpFileResult(totalBytes = maxOf(totalBytes, outFile.length()))
                 }
+            } catch (ioErr: java.io.IOException) {
+                runCatching { activeRes?.close() }
+                if (Thread.currentThread().isInterrupted) throw ioErr
+                if (transientAttempt >= maxTransientRetries) throw ioErr
+                val waitMs = retryDelaysMs[transientAttempt.coerceAtMost(retryDelaysMs.lastIndex)]
+                transientAttempt++
+                if (reportProgress) {
+                    val curLen = outFile.length()
+                    updateItem(itemId) {
+                        it.copy(
+                            downloadedBytes = curLen,
+                            totalBytes = maxOf(it.totalBytes, totalBytesKnown),
+                            speedBytesPerSec = 0L,
+                            status = DownloadStatus.DOWNLOADING,
+                            errorMessage = null,
+                        )
+                    }
+                }
+                Thread.sleep(waitMs)
             }
-            return HttpFileResult(totalBytes = maxOf(totalBytes, outFile.length()))
         }
     }
 
