@@ -267,7 +267,32 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             downloadManager.registerCompletedLocalFile(file, title)
             _statusBanner.value = "Live recording saved to Downloaded Videos: $title"
         }
+        downloadManager.onAutoDownloadSkipped = { sourceUrl ->
+            val vid = SourceDetector.detect(sourceUrl).videoId
+            if (vid != null) {
+                autoUnavailableVideoIds.add(vid)
+                autoQueuedVideoIds.remove(vid)
+            }
+            val prefs = preferences.value
+            val now = System.currentTimeMillis()
+            if (prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled && now - lastAutoRescanMs >= 2500L) {
+                lastAutoRescanMs = now
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(500L)
+                    val latest = preferences.value
+                    if (latest.autoOfflineDownloadEnabled && !latest.offlineModeEnabled) {
+                        com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+                            enabled = true,
+                            allowVideos = latest.autoDownloadVideos,
+                            allowShorts = latest.autoDownloadShorts,
+                        )
+                    }
+                }
+            }
+        }
     }
+
+    private var lastAutoRescanMs: Long = 0L
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab

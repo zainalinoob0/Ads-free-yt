@@ -640,13 +640,23 @@ private fun DownloadsSection(
     fun isShortItem(item: DownloadItem): Boolean =
         item.isShort || item.title.startsWith("Short_", ignoreCase = true)
 
-    val filteredDownloads = remember(downloads, filterMode) {
+    val visibleDownloads = remember(downloads) {
+        downloads.filterNot {
+            it.status == DownloadStatus.FAILED &&
+                (
+                    it.errorMessage?.contains("HTTP 403", ignoreCase = true) == true ||
+                        (it.isAutoSaved && it.errorMessage?.contains("HTTP ", ignoreCase = true) == true)
+                    )
+        }
+    }
+
+    val filteredDownloads = remember(visibleDownloads, filterMode) {
         when (filterMode) {
-            "VIDEO" -> downloads.filter { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
-            "SHORTS" -> downloads.filter { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
-            "AUDIO" -> downloads.filter { isAudioItem(it) }
-            "SAVING" -> downloads.filter { it.status != DownloadStatus.COMPLETED }
-            else -> downloads
+            "VIDEO" -> visibleDownloads.filter { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+            "SHORTS" -> visibleDownloads.filter { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+            "AUDIO" -> visibleDownloads.filter { isAudioItem(it) }
+            "SAVING" -> visibleDownloads.filter { it.status != DownloadStatus.COMPLETED }
+            else -> visibleDownloads
         }
     }
 
@@ -869,10 +879,9 @@ private fun DownloadsSection(
                         )
                     }
 
-                    val savedVideosCount = downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
-                    val savedShortsCount = downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
-                    val activeSavingCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
-                    val failedCount = downloads.count { it.status == DownloadStatus.FAILED }
+                    val savedVideosCount = visibleDownloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+                    val savedShortsCount = visibleDownloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+                    val activeSavingCount = visibleDownloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(12.dp),
@@ -891,19 +900,13 @@ private fun DownloadsSection(
                                 text = when {
                                     activeSavingCount > 0 ->
                                         "Auto-downloading $activeSavingCount item(s) in background…"
-                                    failedCount > 0 ->
-                                        "$failedCount item(s) restricted/failed (e.g. HTTP 403). Direct allowed links, magnet:, and plugin:// downloads work normally."
                                     autoOfflineDownloadEnabled ->
-                                        "Watching feeds & Shorts to save allowed items automatically"
+                                        "Scanning feeds & Shorts automatically for allowed downloads (HTTP-blocked items are skipped silently)"
                                     else ->
                                         "Turn ON Smart Downloads to auto-save allowed videos & Shorts"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (failedCount > 0 && activeSavingCount == 0) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -1254,11 +1257,11 @@ private fun DownloadsSection(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 listOf(
-                    "ALL" to "All (${downloads.size})",
-                    "VIDEO" to "Downloaded Videos (${downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
-                    "SHORTS" to "Downloaded Shorts (${downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
-                    "AUDIO" to "Audio (${downloads.count { isAudioItem(it) }})",
-                    "SAVING" to "Saving (${downloads.count { it.status != DownloadStatus.COMPLETED }})",
+                    "ALL" to "All (${visibleDownloads.size})",
+                    "VIDEO" to "Downloaded Videos (${visibleDownloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "SHORTS" to "Downloaded Shorts (${visibleDownloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "AUDIO" to "Audio (${visibleDownloads.count { isAudioItem(it) }})",
+                    "SAVING" to "Saving (${visibleDownloads.count { it.status != DownloadStatus.COMPLETED }})",
                 ).forEach { (key, label) ->
                     FilterChip(
                         selected = filterMode == key,
@@ -1274,7 +1277,7 @@ private fun DownloadsSection(
             item {
                 EmptyStateCard(
                     icon = Icons.Filled.Download,
-                    title = if (downloads.isEmpty()) "Download queue is empty" else "No matching items",
+                    title = if (visibleDownloads.isEmpty()) "Download queue is empty" else "No matching items",
                     message = "Queue any direct HTTP(S) media file, magnet link, or plugin:// URI from Library, YouTube, or the box above.",
                     accent = MaterialTheme.colorScheme.error,
                 )

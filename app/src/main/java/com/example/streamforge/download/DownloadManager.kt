@@ -56,6 +56,16 @@ class DownloadManager(
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
 
+    @Volatile
+    var onAutoDownloadSkipped: ((sourceUrl: String) -> Unit)? = null
+
+    private fun isHttpProblemError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return message.contains("HTTP 4", ignoreCase = true) ||
+            message.contains("HTTP 5", ignoreCase = true) ||
+            message.contains("HTTP ", ignoreCase = true)
+    }
+
     companion object {
         const val CHANNEL_ID = "streamforge_downloads"
     }
@@ -110,14 +120,13 @@ class DownloadManager(
         val categoryFolder = categoryFolderName(isShort = isShort, isAudio = isAudioFile)
         val targetDir = File(downloadsDir, categoryFolder).apply { mkdirs() }
         val item = DownloadItem(
-    title = displayTitle,
-    url = resolvedUrl,
-    scheme = scheme,
-    status = DownloadStatus.QUEUED,
-    localPath = File(targetDir, safeFileName),
-    safTreeUri = safTreeUri?.toString(),
-    isAutoSaved = true,
-)
+            id = id,
+            title = displayTitle,
+            url = resolvedUrl,
+            scheme = scheme,
+            status = DownloadStatus.QUEUED,
+            localPath = File(targetDir, sanitizeFileName(displayTitle)).absolutePath,
+            safTreeUri = safTreeUri?.toString(),
             isShort = isShort && !isAudioFile,
             isAutoSaved = isAutoSaved,
             qualityLabel = qualityLabel,
@@ -431,15 +440,25 @@ class DownloadManager(
                         }
                     }.onFailure { err ->
                         audioPartFile.delete()
-                        val failed = updateAndGet(initialItem.id) {
-                            if (it.status == DownloadStatus.PAUSED) it
-                            else it.copy(
-                                status = DownloadStatus.FAILED,
-                                speedBytesPerSec = 0L,
-                                errorMessage = err.localizedMessage ?: "Download failed",
-                            )
+                        val errMsg = err.localizedMessage ?: "Download failed"
+                        if (initialItem.isAutoSaved && isHttpProblemError(errMsg)) {
+                            partFile.delete()
+                            metaFileFor(initialItem).delete()
+                            thumbFileFor(initialItem).delete()
+                            if (initialItem.localThumbPath.isNotBlank()) File(initialItem.localThumbPath).delete()
+                            _downloads.update { list -> list.filterNot { it.id == initialItem.id } }
+                            onAutoDownloadSkipped?.invoke(initialItem.sourceUrl.ifBlank { initialItem.url })
+                        } else {
+                            val failed = updateAndGet(initialItem.id) {
+                                if (it.status == DownloadStatus.PAUSED) it
+                                else it.copy(
+                                    status = DownloadStatus.FAILED,
+                                    speedBytesPerSec = 0L,
+                                    errorMessage = errMsg,
+                                )
+                            }
+                            if (failed != null) saveMeta(failed)
                         }
-                        if (failed != null) saveMeta(failed)
                     }
                 } finally {
                     activeJobs.remove(initialItem.id)
@@ -631,7 +650,17 @@ class DownloadManager(
                     durationSeconds = o.optLong("durationSeconds", 0L),
                     durationText = o.optString("durationText", ""),
                     createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
-                )
+                ).also { restoredItem ->
+                    if (restoredItem.isAutoSaved && restoredItem.status == DownloadStatus.FAILED &&
+                        isHttpProblemError(restoredItem.errorMessage)
+                    ) {
+                        partFileFor(restoredItem).delete()
+                        audioPartFileFor(restoredItem).delete()
+                        thumbFileFor(restoredItem).delete()
+                        file.delete()
+                        return@mapNotNull null
+                    }
+                }
             }.getOrNull()
         }.sortedByDescending { it.createdAtMs }
         _downloads.value = restored
