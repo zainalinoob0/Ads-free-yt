@@ -196,6 +196,7 @@ fun HubScreen(
     onExportBackup: (Uri) -> Unit,
     onImportBackup: (Uri) -> Unit,
     onClearHistory: () -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // When Settings is active, show the full-screen clean NouTube-style grouped SettingsHubScreen directly
@@ -311,6 +312,12 @@ fun HubScreen(
                 onOpenAccountManager = onOpenAccountManager,
                 onNavigateTab = onNavigateTab,
                 onNavigateHubSub = onSelectSubTab,
+            )
+            HubSubTab.LIVE -> LiveStreamingScreen(
+                authAccount = authAccount,
+                onOpenAccountManager = onOpenAccountManager,
+                onOpenDownloadsTab = { onSelectSubTab(HubSubTab.DOWNLOADS) },
+                onShowMessage = onShowMessage,
             )
             HubSubTab.TORRENT -> TorrentScreen(
                 torrents = torrents,

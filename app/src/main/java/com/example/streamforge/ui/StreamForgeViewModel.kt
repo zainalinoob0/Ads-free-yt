@@ -53,6 +53,7 @@ enum class MainTab(val label: String) {
 
 enum class HubSubTab(val label: String) {
     HOME("Launcher"),
+    LIVE("Live"),
     TORRENT("Torrent"),
     DOWNLOADS("Downloads"),
     ADBLOCK("AdBlock"),
@@ -261,6 +262,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 adBlock.setEnabled(prefs.adBlockEnabled)
                 adBlock.setHtmlStripEnabled(prefs.htmlStripEnabled)
             }
+        }
+        com.example.streamforge.live.LiveBroadcastService.onRecordingCompleted = { file, title ->
+            downloadManager.registerCompletedLocalFile(file, title)
+            _statusBanner.value = "Live recording saved to Downloaded Videos: $title"
         }
     }
 

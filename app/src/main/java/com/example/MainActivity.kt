@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RssFeed
@@ -1034,6 +1035,7 @@ private fun StreamForgeRoot(
                         onExportBackup = viewModel::exportBackupToUri,
                         onImportBackup = viewModel::importBackupFromUri,
                         onClearHistory = viewModel::clearHistory,
+                        onShowMessage = viewModel::postBanner,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 780.dp),
@@ -1138,6 +1140,10 @@ private fun StreamForgeRoot(
                         onOpenQualityDialog = { showQualityDialog = true },
                         onOpenCustomDownloadSite = { site ->
                             viewModel.openCustomDownloadSite(site, currentActiveMediaUrl())
+                        },
+                        onOpenLiveStudio = {
+                            viewModel.selectHubSubTab(HubSubTab.LIVE)
+                            viewModel.selectTab(MainTab.FORGE)
                         },
                     )
                 }
@@ -1322,6 +1328,7 @@ private fun TopRightAllOptionsMenu(
     onEnterPip: () -> Unit,
     onOpenQualityDialog: () -> Unit,
     onOpenCustomDownloadSite: (CustomDownloadSite) -> Unit,
+    onOpenLiveStudio: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -1366,6 +1373,15 @@ private fun TopRightAllOptionsMenu(
                     },
                 )
             }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Go Live (Gaming / Screen)") },
+                leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    menuExpanded = false
+                    onOpenLiveStudio()
+                },
+            )
             HorizontalDivider()
             // Core playback & quick controls
             DropdownMenuItem(
