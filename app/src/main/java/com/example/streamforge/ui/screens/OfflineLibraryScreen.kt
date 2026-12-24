@@ -240,8 +240,8 @@ fun OfflineLibraryScreen(
                 ) {
                     listOf(
                         "ALL" to "All (${completed.size})",
-                        "VIDEOS" to "Videos (${videos.size})",
-                        "SHORTS" to "Shorts (${shorts.size})",
+                        "VIDEOS" to "Downloaded Videos (${videos.size})",
+                        "SHORTS" to "Downloaded Shorts (${shorts.size})",
                         "AUDIO" to "Audio (${audios.size})",
                     ).forEach { (key, label) ->
                         FilterChip(

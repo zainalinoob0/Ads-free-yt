@@ -190,6 +190,28 @@ object ActiveWebViewController {
         }
         return true
     }
+
+    fun syncAutoDownloadPrefs(enabled: Boolean, allowVideos: Boolean, allowShorts: Boolean) {
+        val wv = videoWebViewRef?.get() ?: return
+        wv.post {
+            wv.evaluateJavascript(
+                "window.__sfAutoDownloadRecommended = $enabled; window.__sfAutoDownloadVideos = $allowVideos; window.__sfAutoDownloadShorts = $allowShorts;",
+                null,
+            )
+        }
+    }
+
+    fun triggerRecommendedScan(enabled: Boolean, allowVideos: Boolean, allowShorts: Boolean): Boolean {
+        val wv = videoWebViewRef?.get() ?: return false
+        wv.post {
+            wv.resumeTimers()
+            wv.evaluateJavascript(
+                "window.__sfAutoDownloadRecommended = $enabled; window.__sfAutoDownloadVideos = $allowVideos; window.__sfAutoDownloadShorts = $allowShorts; if (window.__sfForceScanRecommended) window.__sfForceScanRecommended();",
+                null,
+            )
+        }
+        return true
+    }
 }
 
 /**
@@ -1072,17 +1094,27 @@ private fun buildNouTubeInjectionJs(
         }
       }
 
-      function scanRecommendedLinks() {
-        if (!window.__sfAutoDownloadRecommended) return;
+      function scanRecommendedLinks(force) {
+        if (!force && !window.__sfAutoDownloadRecommended) return;
         try {
           if (!window.AloneTubeBridge || typeof window.AloneTubeBridge.onRecommendedVideosFound !== 'function') return;
           window.__sfReportedAutoIds = window.__sfReportedAutoIds || new Set();
           const allowVideos = window.__sfAutoDownloadVideos !== false;
           const allowShorts = window.__sfAutoDownloadShorts !== false;
           if (!allowVideos && !allowShorts) return;
-          const currentId = extractYtId(location.href);
-          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'));
+          const currentUrl = (location.href || '').split('#')[0];
+          const currentId = extractYtId(currentUrl);
           const urls = [];
+          if (force && currentId) {
+            const currentIsShort = currentUrl.indexOf('/shorts/') !== -1;
+            if ((currentIsShort && allowShorts) || (!currentIsShort && allowVideos)) {
+              if (!window.__sfReportedAutoIds.has(currentId)) {
+                window.__sfReportedAutoIds.add(currentId);
+                urls.push(currentUrl);
+              }
+            }
+          }
+          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'));
           for (const a of anchors) {
             if (urls.length >= 60) break;
             const raw = a.href || '';
@@ -1092,7 +1124,7 @@ private fun buildNouTubeInjectionJs(
             if (isShort && !allowShorts) continue;
             if (!isShort && !allowVideos) continue;
             const id = extractYtId(raw);
-            if (!id || id === currentId) continue;
+            if (!id || (!force && id === currentId)) continue;
             if (window.__sfReportedAutoIds.has(id)) continue;
             window.__sfReportedAutoIds.add(id);
             const clean = raw.split('#')[0];
@@ -1106,7 +1138,7 @@ private fun buildNouTubeInjectionJs(
 
       window.__sfForceScanRecommended = function() {
         window.__sfReportedAutoIds = new Set();
-        scanRecommendedLinks();
+        scanRecommendedLinks(true);
       };
 
       syncAppChromeMode();
@@ -1484,7 +1516,13 @@ fun AdFreeYouTubeWebView(
                 )
             }
             WebCommandType.SCAN_RECOMMENDED -> {
-                wv.evaluateJavascript("if (window.__sfForceScanRecommended) window.__sfForceScanRecommended();", null)
+                val en = preferences.autoOfflineDownloadEnabled && !preferences.offlineModeEnabled && !isMusicMode
+                val av = preferences.autoDownloadVideos
+                val ash = preferences.autoDownloadShorts
+                wv.evaluateJavascript(
+                    "window.__sfAutoDownloadRecommended = $en; window.__sfAutoDownloadVideos = $av; window.__sfAutoDownloadShorts = $ash; if (window.__sfForceScanRecommended) window.__sfForceScanRecommended();",
+                    null,
+                )
             }
         }
     }

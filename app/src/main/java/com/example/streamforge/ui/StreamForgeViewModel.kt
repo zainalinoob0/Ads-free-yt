@@ -613,6 +613,70 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun enqueueBulkDownloads(rawText: String) {
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val isSmartCapActive = prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART &&
+            prefs.smartStorageLimitMb > 0
+        if (isSmartCapActive) {
+            val limitBytes = prefs.smartStorageLimitMb.toLong() * 1024L * 1024L
+            val remaining = downloadManager.estimateRemainingBytes(limitBytes)
+            if (remaining < 1024L * 1024L) {
+                _statusBanner.value = "Storage limit reached (${prefs.smartStorageLimitMb} MB) — free space or raise limit"
+                return
+            }
+        }
+
+        val tokens = rawText
+            .lineSequence()
+            .flatMap { line -> line.trim().split(Regex("\\s+")).asSequence() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+
+        if (tokens.isEmpty()) {
+            _statusBanner.value = "Paste one or more allowed http(s)://, magnet:, or plugin:// links"
+            return
+        }
+
+        val seen = LinkedHashSet<String>()
+        var duplicates = 0
+        var invalid = 0
+        var queued = 0
+
+        for (candidate in tokens) {
+            val key = candidate.lowercase()
+            if (!seen.add(key)) {
+                duplicates += 1
+                continue
+            }
+            val item = downloadManager.enqueue(
+                rawUrl = candidate,
+                safTreeUri = effectiveSaf,
+                isShort = candidate.contains("/shorts/", ignoreCase = true),
+                isAutoSaved = false,
+                sourceUrl = candidate,
+            )
+            if (item != null) {
+                queued += 1
+            } else {
+                invalid += 1
+            }
+        }
+
+        val extras = buildList {
+            if (duplicates > 0) add("$duplicates duplicate")
+            if (invalid > 0) add("$invalid invalid")
+        }
+        _statusBanner.value = when {
+            queued == 0 -> "No valid http(s)://, magnet:, or plugin:// links found"
+            extras.isEmpty() -> "Queued $queued download${if (queued == 1) "" else "s"}"
+            else -> "Queued $queued download${if (queued == 1) "" else "s"} (${extras.joinToString(", ")} skipped)"
+        }
+    }
+
     fun enqueueVideoFormatDownload(
         info: VideoInfo,
         selectedFormat: VideoFormat,
@@ -795,25 +859,30 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
         val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
-        val enqueuedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val videoEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
+        val shortEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
         val manualSync = pendingManualSyncFeedback
         pendingManualSyncFeedback = false
 
         var dispatched = 0
         for (rawUrl in urls) {
+            val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
             val started = autoDownloadSingle(
                 rawUrl = rawUrl,
                 announce = false,
                 onFinished = { didEnqueue ->
                     if (didEnqueue) {
-                        val total = enqueuedCount.incrementAndGet()
-                        _statusBanner.value = if (total == 1) {
-                            "Started downloading 1 item"
-                        } else {
-                            "Started downloading $total items"
+                        val vTotal = if (isShortUrl) videoEnqueued.get() else videoEnqueued.incrementAndGet()
+                        val sTotal = if (isShortUrl) shortEnqueued.incrementAndGet() else shortEnqueued.get()
+                        val parts = buildList {
+                            if (vTotal > 0) add("$vTotal video${if (vTotal == 1) "" else "s"}")
+                            if (sTotal > 0) add("$sTotal Short${if (sTotal == 1) "" else "s"}")
+                        }
+                        if (parts.isNotEmpty()) {
+                            _statusBanner.value = "Auto-saving ${parts.joinToString(" & ")} into Downloaded Videos/Shorts"
                         }
                     }
-                    if (pendingCount.decrementAndGet() == 0 && enqueuedCount.get() == 0 && manualSync) {
+                    if (pendingCount.decrementAndGet() == 0 && (videoEnqueued.get() + shortEnqueued.get()) == 0 && manualSync) {
                         _statusBanner.value = "No downloadable videos or Shorts found on this page right now"
                     }
                 },
@@ -1316,16 +1385,40 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun setAutoOfflineDownloadEnabled(enabled: Boolean) {
         storageCapNotified = false
         wifiPausedNotified = false
+        val currentPrefs = preferences.value
+        com.example.streamforge.ui.screens.ActiveWebViewController.syncAutoDownloadPrefs(
+            enabled = enabled && !currentPrefs.offlineModeEnabled,
+            allowVideos = currentPrefs.autoDownloadVideos,
+            allowShorts = currentPrefs.autoDownloadShorts,
+        )
         viewModelScope.launch {
             prefsStore.setAutoOfflineDownload(enabled)
             _statusBanner.value = if (enabled) {
-                "Smart Downloads ON — auto-saving videos & Shorts offline"
+                "Smart Downloads ON — scanning feed for videos & Shorts"
             } else {
                 "Smart Downloads OFF"
             }
             if (enabled) {
-                delay(250L)
-                _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
+                autoQueuedVideoIds.clear()
+                autoOversizedVideoIds.clear()
+                autoUnavailableVideoIds.clear()
+                pendingManualSyncFeedback = true
+                val firstDispatch = com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+                    enabled = true,
+                    allowVideos = currentPrefs.autoDownloadVideos,
+                    allowShorts = currentPrefs.autoDownloadShorts,
+                )
+                if (!firstDispatch) {
+                    _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
+                }
+                delay(650L)
+                if (preferences.value.autoOfflineDownloadEnabled && pendingManualSyncFeedback) {
+                    com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+                        enabled = true,
+                        allowVideos = preferences.value.autoDownloadVideos,
+                        allowShorts = preferences.value.autoDownloadShorts,
+                    )
+                }
             }
         }
     }
@@ -1339,16 +1432,44 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setAutoDownloadVideos(enabled: Boolean) {
+        val prefs = preferences.value
+        com.example.streamforge.ui.screens.ActiveWebViewController.syncAutoDownloadPrefs(
+            enabled = prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled,
+            allowVideos = enabled,
+            allowShorts = prefs.autoDownloadShorts,
+        )
         viewModelScope.launch {
             prefsStore.setAutoDownloadVideos(enabled)
             _statusBanner.value = if (enabled) "Auto-save long videos: ON" else "Auto-save long videos: OFF"
+            if (enabled && prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled) {
+                autoQueuedVideoIds.clear()
+                com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+                    enabled = true,
+                    allowVideos = true,
+                    allowShorts = prefs.autoDownloadShorts,
+                )
+            }
         }
     }
 
     fun setAutoDownloadShorts(enabled: Boolean) {
+        val prefs = preferences.value
+        com.example.streamforge.ui.screens.ActiveWebViewController.syncAutoDownloadPrefs(
+            enabled = prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled,
+            allowVideos = prefs.autoDownloadVideos,
+            allowShorts = enabled,
+        )
         viewModelScope.launch {
             prefsStore.setAutoDownloadShorts(enabled)
             _statusBanner.value = if (enabled) "Auto-save Shorts: ON" else "Auto-save Shorts: OFF"
+            if (enabled && prefs.autoOfflineDownloadEnabled && !prefs.offlineModeEnabled) {
+                autoQueuedVideoIds.clear()
+                com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+                    enabled = true,
+                    allowVideos = prefs.autoDownloadVideos,
+                    allowShorts = true,
+                )
+            }
         }
     }
 
@@ -1368,14 +1489,15 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         autoOversizedVideoIds.clear()
         autoUnavailableVideoIds.clear()
         pendingManualSyncFeedback = true
-        val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.dispatchCommand(
-            isMusicTab = false,
-            type = WebCommandType.SCAN_RECOMMENDED,
+        val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
+            enabled = true,
+            allowVideos = prefs.autoDownloadVideos,
+            allowShorts = prefs.autoDownloadShorts,
         )
         if (!dispatched) {
             _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
         }
-        _statusBanner.value = "Checking page for new items…"
+        _statusBanner.value = "Scanning page for videos & Shorts…"
     }
 
     fun setAutoDownloadQuality(quality: com.example.streamforge.model.DownloadQuality) {

@@ -961,6 +961,10 @@ private fun StreamForgeRoot(
                             requestNotificationsIfNeeded()
                             viewModel.enqueueDownload(url)
                         },
+                        onEnqueueBulkDownloads = { rawText ->
+                            requestNotificationsIfNeeded()
+                            viewModel.enqueueBulkDownloads(rawText)
+                        },
                         onPauseDownload = viewModel::pauseDownload,
                         onResumeDownload = viewModel::resumeDownload,
                         onRemoveDownload = viewModel::removeDownload,

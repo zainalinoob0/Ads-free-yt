@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudOff
@@ -134,6 +136,7 @@ fun HubScreen(
     onTogglePlugin: (String, Boolean) -> Unit,
     onRemovePlugin: (String) -> Unit,
     onEnqueueDownload: (String) -> Unit,
+    onEnqueueBulkDownloads: (String) -> Unit,
     onPauseDownload: (String) -> Unit,
     onResumeDownload: (String) -> Unit,
     onRemoveDownload: (String) -> Unit,
@@ -351,6 +354,7 @@ fun HubScreen(
                 onClearAutoSaved = onClearAutoSavedDownloads,
                 onClearAll = onClearAllDownloads,
                 onEnqueue = onEnqueueDownload,
+                onEnqueueBulk = onEnqueueBulkDownloads,
                 onPause = onPauseDownload,
                 onResume = onResumeDownload,
                 onRemove = onRemoveDownload,
@@ -583,6 +587,7 @@ private fun DownloadsSection(
     onClearAutoSaved: () -> Unit,
     onClearAll: () -> Unit,
     onEnqueue: (String) -> Unit,
+    onEnqueueBulk: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onRemove: (String) -> Unit,
@@ -594,6 +599,12 @@ private fun DownloadsSection(
     var linkInput by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") }
     var showClearAllConfirm by remember { mutableStateOf(false) }
+    var showBulkDialog by remember { mutableStateOf(false) }
+    var bulkInput by remember { mutableStateOf("") }
+    var showCustomCapDialog by remember { mutableStateOf(false) }
+    var customCapText by remember { mutableStateOf("") }
+    var customCapInGb by remember { mutableStateOf(true) }
+    var customCapError by remember { mutableStateOf<String?>(null) }
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
     val autoSavedCount = downloads.count { it.status == DownloadStatus.COMPLETED && it.isAutoSaved }
     val usedBytes = remember(downloads) {
@@ -746,9 +757,27 @@ private fun DownloadsSection(
                             Icon(Icons.Filled.Download, contentDescription = "Queue download")
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { showBulkDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("download_bulk_open_btn"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Bulk Add Allowed Links")
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts.",
+                        text = "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts. Restricted (HTTP 403) links are skipped without stalling the queue.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -823,6 +852,37 @@ private fun DownloadsSection(
                             label = { Text("Wi-Fi only") },
                             modifier = Modifier.testTag("dl_wifi_only_chip"),
                         )
+                    }
+
+                    val savedVideosCount = downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+                    val savedShortsCount = downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
+                    val activeSavingCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Saved folders: Downloaded Videos ($savedVideosCount) • Downloaded Shorts ($savedShortsCount)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (activeSavingCount > 0) {
+                                    "Auto-downloading $activeSavingCount item(s) in background…"
+                                } else if (autoOfflineDownloadEnabled) {
+                                    "Watching YouTube feeds & Shorts to save allowed videos automatically"
+                                } else {
+                                    "Turn ON Smart Downloads to auto-save like YouTube Premium"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
 
                     OutlinedButton(
@@ -906,13 +966,15 @@ private fun DownloadsSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            listOf(
+                            val presets = listOf(
                                 500 to "500 MB",
                                 1024 to "1 GB",
                                 2048 to "2 GB",
                                 5120 to "5 GB",
                                 0 to "Unlimited",
-                            ).forEach { (mb, label) ->
+                            )
+                            val isCustomCap = presets.none { it.first == preferences.smartStorageLimitMb }
+                            presets.forEach { (mb, label) ->
                                 FilterChip(
                                     selected = preferences.smartStorageLimitMb == mb,
                                     onClick = { onSetSmartStorageLimitMb(mb) },
@@ -920,6 +982,33 @@ private fun DownloadsSection(
                                     modifier = Modifier.testTag("dl_cap_$mb"),
                                 )
                             }
+                            FilterChip(
+                                selected = isCustomCap,
+                                onClick = {
+                                    val curMb = preferences.smartStorageLimitMb
+                                    if (curMb >= 1024 && curMb % 1024 == 0) {
+                                        customCapInGb = true
+                                        customCapText = (curMb / 1024).toString()
+                                    } else {
+                                        customCapInGb = false
+                                        customCapText = if (curMb > 0) curMb.toString() else "750"
+                                    }
+                                    customCapError = null
+                                    showCustomCapDialog = true
+                                },
+                                label = {
+                                    Text(
+                                        if (isCustomCap) {
+                                            val curMb = preferences.smartStorageLimitMb
+                                            if (curMb >= 1024 && curMb % 1024 == 0) "Custom (${curMb / 1024} GB)"
+                                            else "Custom ($curMb MB)"
+                                        } else {
+                                            "Custom"
+                                        },
+                                    )
+                                },
+                                modifier = Modifier.testTag("dl_cap_custom"),
+                            )
                         }
                     } else {
                         OutlinedButton(
@@ -1072,8 +1161,8 @@ private fun DownloadsSection(
             ) {
                 listOf(
                     "ALL" to "All (${downloads.size})",
-                    "VIDEO" to "Video (${downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
-                    "SHORTS" to "Shorts (${downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "VIDEO" to "Downloaded Videos (${downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
+                    "SHORTS" to "Downloaded Shorts (${downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }})",
                     "AUDIO" to "Audio (${downloads.count { isAudioItem(it) }})",
                     "SAVING" to "Saving (${downloads.count { it.status != DownloadStatus.COMPLETED }})",
                 ).forEach { (key, label) ->
@@ -1259,6 +1348,140 @@ private fun DownloadsSection(
             },
             dismissButton = {
                 TextButton(onClick = { showClearAllConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showBulkDialog) {
+        val detectedCount = bulkInput
+            .lineSequence()
+            .flatMap { it.trim().split(Regex("\\s+")).asSequence() }
+            .count { it.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { showBulkDialog = false },
+            title = { Text("Bulk Add Allowed Links") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste one allowed URL per line (http(s)://, magnet:, or plugin://). Items restricted with HTTP 403 will fail cleanly without blocking the rest of the queue.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = bulkInput,
+                        onValueChange = { bulkInput = it },
+                        minLines = 5,
+                        maxLines = 9,
+                        placeholder = {
+                            Text("https://example.com/video1.mp4\nhttps://example.com/video2.mp4")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("download_bulk_input"),
+                    )
+                    Text(
+                        text = if (detectedCount == 0) "0 links entered" else "$detectedCount link(s) detected",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val payload = bulkInput
+                        showBulkDialog = false
+                        bulkInput = ""
+                        onEnqueueBulk(payload)
+                    },
+                    enabled = detectedCount > 0,
+                    modifier = Modifier.testTag("download_bulk_submit_btn"),
+                ) {
+                    Text("Queue All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showCustomCapDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomCapDialog = false },
+            title = { Text("Custom Storage Limit") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Set the maximum storage Smart Downloads and bulk queues should use.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = !customCapInGb,
+                            onClick = {
+                                customCapInGb = false
+                                customCapError = null
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            modifier = Modifier.testTag("dl_cap_unit_mb"),
+                        ) { Text("MB") }
+                        SegmentedButton(
+                            selected = customCapInGb,
+                            onClick = {
+                                customCapInGb = true
+                                customCapError = null
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            modifier = Modifier.testTag("dl_cap_unit_gb"),
+                        ) { Text("GB") }
+                    }
+                    OutlinedTextField(
+                        value = customCapText,
+                        onValueChange = { next ->
+                            customCapText = next.filter { ch -> ch.isDigit() || ch == '.' }
+                            customCapError = null
+                        },
+                        singleLine = true,
+                        label = { Text(if (customCapInGb) "Limit in GB" else "Limit in MB") },
+                        placeholder = { Text(if (customCapInGb) "e.g. 3 or 10" else "e.g. 750") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        isError = customCapError != null,
+                        supportingText = customCapError?.let { msg -> { Text(msg) } },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dl_cap_custom_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val value = customCapText.trim().toDoubleOrNull()
+                        val computedMb = if (value == null || value <= 0.0) {
+                            null
+                        } else if (customCapInGb) {
+                            (value * 1024.0).toInt()
+                        } else {
+                            value.toInt()
+                        }
+                        if (computedMb == null || computedMb < 50 || computedMb > 512000) {
+                            customCapError = "Enter a limit between 50 MB and 500 GB"
+                        } else {
+                            showCustomCapDialog = false
+                            onSetSmartStorageLimitMb(computedMb)
+                        }
+                    },
+                    modifier = Modifier.testTag("dl_cap_custom_apply_btn"),
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomCapDialog = false }) { Text("Cancel") }
             },
         )
     }

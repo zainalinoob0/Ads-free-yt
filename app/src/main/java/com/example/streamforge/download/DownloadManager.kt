@@ -102,15 +102,22 @@ class DownloadManager(
         val displayTitle = title?.takeIf { it.isNotBlank() } ?: deriveFilename(resolvedUrl, scheme)
         val effectiveUa = userAgent ?: defaultUserAgentFor(resolvedUrl)
 
+        val isAudioFile = qualityLabel.equals("Audio", ignoreCase = true) ||
+            displayTitle.lowercase().let {
+                it.endsWith(".m4a") || it.endsWith(".mp3") || it.endsWith(".aac") ||
+                    it.endsWith(".ogg") || it.endsWith(".opus")
+            }
+        val categoryFolder = categoryFolderName(isShort = isShort, isAudio = isAudioFile)
+        val targetDir = File(downloadsDir, categoryFolder).apply { mkdirs() }
         val item = DownloadItem(
             id = id,
             title = displayTitle,
             url = resolvedUrl,
             scheme = scheme,
             status = DownloadStatus.QUEUED,
-            localPath = File(downloadsDir, sanitizeFileName(displayTitle)).absolutePath,
+            localPath = File(targetDir, sanitizeFileName(displayTitle)).absolutePath,
             safTreeUri = safTreeUri?.toString(),
-            isShort = isShort,
+            isShort = isShort && !isAudioFile,
             isAutoSaved = isAutoSaved,
             qualityLabel = qualityLabel,
             sourceUrl = sourceUrl.ifBlank { trimmed },
@@ -372,22 +379,36 @@ class DownloadManager(
                                         outFile = partFile,
                                         reportProgress = true,
                                     )
+                                    finalFile.parentFile?.mkdirs()
                                     if (finalFile.exists()) finalFile.delete()
-                                    partFile.renameTo(finalFile)
+                                    if (!partFile.renameTo(finalFile)) {
+                                        partFile.copyTo(finalFile, overwrite = true)
+                                        partFile.delete()
+                                    }
                                 } else {
                                     throw muxAttempt.exceptionOrNull()
                                         ?: IllegalStateException("Could not combine video and audio tracks")
                                 }
                             }
                         } else {
+                            finalFile.parentFile?.mkdirs()
                             if (finalFile.exists()) finalFile.delete()
-                            partFile.renameTo(finalFile)
+                            if (!partFile.renameTo(finalFile)) {
+                                partFile.copyTo(finalFile, overwrite = true)
+                                partFile.delete()
+                            }
                         }
 
-                        // Copy to custom user-selected SAF folder if provided
+                        // Copy to custom user-selected SAF folder if provided (inside Downloaded Videos / Shorts / Audio)
                         var safCopyWarning: String? = null
                         initialItem.safTreeUri?.let { treeUriStr ->
-                            val copied = copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title)
+                            val isAudioItem = initialItem.qualityLabel.equals("Audio", ignoreCase = true) ||
+                                initialItem.title.lowercase().let {
+                                    it.endsWith(".m4a") || it.endsWith(".mp3") || it.endsWith(".aac") ||
+                                        it.endsWith(".ogg") || it.endsWith(".opus")
+                                }
+                            val subFolder = categoryFolderName(isShort = initialItem.isShort, isAudio = isAudioItem)
+                            val copied = copyFileToSafTree(finalFile, Uri.parse(treeUriStr), initialItem.title, subFolder)
                             if (!copied) {
                                 safCopyWarning = "Saved in app storage (grant Custom Folder access again to mirror externally)"
                             }
@@ -682,15 +703,31 @@ class DownloadManager(
     private fun sanitizeFileName(name: String): String =
         name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "download.bin" }
 
-    private fun copyFileToSafTree(sourceFile: File, treeUri: Uri, displayName: String): Boolean {
+    private fun categoryFolderName(isShort: Boolean, isAudio: Boolean): String = when {
+        isAudio -> "Downloaded Audio"
+        isShort -> "Downloaded Shorts"
+        else -> "Downloaded Videos"
+    }
+
+    private fun copyFileToSafTree(
+        sourceFile: File,
+        treeUri: Uri,
+        displayName: String,
+        subFolderName: String? = null,
+    ): Boolean {
         return runCatching {
             val resolver = context.contentResolver
-            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val targetDirUri = if (!subFolderName.isNullOrBlank()) {
+                findOrCreateSafSubfolder(treeUri, rootDocUri, rootDocId, subFolderName) ?: rootDocUri
+            } else {
+                rootDocUri
+            }
             val mimeType = StorageAccessHelper.mimeTypeFor(displayName)
             val destUri = DocumentsContract.createDocument(
                 resolver,
-                parentDocUri,
+                targetDirUri,
                 mimeType,
                 sanitizeFileName(displayName),
             ) ?: return false
@@ -701,6 +738,43 @@ class DownloadManager(
             } ?: return false
             true
         }.getOrDefault(false)
+    }
+
+    private fun findOrCreateSafSubfolder(
+        treeUri: Uri,
+        parentDocUri: Uri,
+        parentDocId: String,
+        folderName: String,
+    ): Uri? {
+        return runCatching {
+            val resolver = context.contentResolver
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(1)
+                    val mime = cursor.getString(2)
+                    if (name.equals(folderName, ignoreCase = true) && mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        return@runCatching DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0))
+                    }
+                }
+            }
+            DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                folderName,
+            )
+        }.getOrNull()
     }
 
     private fun ensureNotificationChannel() {
