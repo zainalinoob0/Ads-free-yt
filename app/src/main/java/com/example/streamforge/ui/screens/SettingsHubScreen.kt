@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brush
@@ -93,7 +94,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,9 +113,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
+import com.example.streamforge.util.BatteryOptimizationHelper
 import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.model.CategoryPreset
 import com.example.streamforge.model.CustomDownloadSite
@@ -670,6 +677,32 @@ private fun PreferencesSubPage(
                     badge = null,
                     onClick = onOpenOfflinePlayer,
                     testTag = "settings_open_offline_player",
+                )
+                SettingsDivider()
+                val settingsContext = LocalContext.current
+                val settingsLifecycle = LocalLifecycleOwner.current
+                var batteryTick by remember { mutableIntStateOf(0) }
+                DisposableEffect(settingsLifecycle) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) batteryTick++
+                    }
+                    settingsLifecycle.lifecycle.addObserver(observer)
+                    onDispose { settingsLifecycle.lifecycle.removeObserver(observer) }
+                }
+                val isUnrestricted = remember(batteryTick) {
+                    BatteryOptimizationHelper.isIgnoringBatteryOptimizations(settingsContext)
+                }
+                SettingsNavRow(
+                    icon = Icons.Filled.BatterySaver,
+                    title = "Battery Optimization",
+                    subtitle = if (isUnrestricted) {
+                        "Unrestricted — best for background downloads & live."
+                    } else {
+                        "Optimized — tap to allow uninterrupted downloads & live."
+                    },
+                    badge = if (isUnrestricted) "UNRESTRICTED" else "OPTIMIZED",
+                    onClick = { BatteryOptimizationHelper.openBatterySettings(settingsContext) },
+                    testTag = "settings_battery_optimization",
                 )
                 SettingsDivider()
                 SettingsSwitchRow(Icons.Filled.DesktopWindows, "Desktop site", "Load full desktop YouTube layout.", prefs.desktopSite, onToggleDesktopSite)

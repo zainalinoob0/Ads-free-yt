@@ -130,6 +130,9 @@ data class LiveStreamConfig(
     val mode: LiveBroadcastMode = LiveBroadcastMode.RTMP_LIVE,
     val micEnabled: Boolean = true,
     val saveLocalCopy: Boolean = true,
+    val shieldAutoMuteMic: Boolean = true,
+    val autoReconnect: Boolean = true,
+    val countdownEnabled: Boolean = true,
 ) {
     fun resolvedWidth(): Int =
         if (orientation == LiveOrientation.LANDSCAPE) quality.longSide else quality.shortSide
@@ -149,6 +152,7 @@ data class LiveTelemetry(
     val framesSent: Long = 0L,
     val droppedFrames: Long = 0L,
     val micMuted: Boolean = false,
+    val shieldActive: Boolean = false,
     val statusMessage: String = "Ready to go live",
     val errorMessage: String? = null,
     val lastRecordingPath: String? = null,

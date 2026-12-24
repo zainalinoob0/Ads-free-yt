@@ -44,6 +44,9 @@ class LivePreferences(context: Context) {
             mode = mode,
             micEnabled = prefs.getBoolean(KEY_MIC_ENABLED, true),
             saveLocalCopy = prefs.getBoolean(KEY_SAVE_LOCAL, true),
+            shieldAutoMuteMic = prefs.getBoolean(KEY_SHIELD_AUTO_MUTE, true),
+            autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
+            countdownEnabled = prefs.getBoolean(KEY_COUNTDOWN_ENABLED, true),
         )
     }
 
@@ -60,6 +63,9 @@ class LivePreferences(context: Context) {
             .putString(KEY_MODE, config.mode.name)
             .putBoolean(KEY_MIC_ENABLED, config.micEnabled)
             .putBoolean(KEY_SAVE_LOCAL, config.saveLocalCopy)
+            .putBoolean(KEY_SHIELD_AUTO_MUTE, config.shieldAutoMuteMic)
+            .putBoolean(KEY_AUTO_RECONNECT, config.autoReconnect)
+            .putBoolean(KEY_COUNTDOWN_ENABLED, config.countdownEnabled)
             .apply()
     }
 
@@ -116,5 +122,8 @@ class LivePreferences(context: Context) {
         private const val KEY_MODE = "mode"
         private const val KEY_MIC_ENABLED = "mic_enabled"
         private const val KEY_SAVE_LOCAL = "save_local"
+        private const val KEY_SHIELD_AUTO_MUTE = "shield_auto_mute"
+        private const val KEY_AUTO_RECONNECT = "auto_reconnect"
+        private const val KEY_COUNTDOWN_ENABLED = "countdown_enabled"
     }
 }

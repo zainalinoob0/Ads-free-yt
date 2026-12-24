@@ -2,6 +2,7 @@ package com.example.streamforge.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -33,7 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Info
@@ -46,7 +49,10 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -69,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +98,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.streamforge.auth.GoogleAuth
 import com.example.streamforge.live.LIVE_CATEGORIES
 import com.example.streamforge.live.LiveBroadcastMode
 import com.example.streamforge.live.LiveBroadcastService
@@ -104,6 +112,8 @@ import com.example.streamforge.live.LiveStreamConfig
 import com.example.streamforge.model.AuthAccount
 import com.example.streamforge.ui.components.StatusPill
 import com.example.streamforge.ui.components.formatBytes
+import com.example.streamforge.util.BatteryOptimizationHelper
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
@@ -142,7 +152,9 @@ fun LiveStreamingScreen(
     var config by remember { mutableStateOf(livePrefs.load()) }
     var showStreamKey by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var countdownRemaining by remember { mutableIntStateOf(0) }
     val telemetry by LiveBroadcastService.telemetry.collectAsStateWithLifecycle()
+    val googleAuth = remember(context) { GoogleAuth(context) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -196,12 +208,34 @@ fun LiveStreamingScreen(
         }
     }
 
+    LaunchedEffect(countdownRemaining) {
+        if (countdownRemaining > 0) {
+            delay(1000L)
+            if (countdownRemaining == 1) {
+                countdownRemaining = 0
+                LiveBroadcastService.clearError()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                projectionLauncher.launch(mpm.createScreenCaptureIntent())
+            } else {
+                countdownRemaining--
+            }
+        }
+    }
+
     val hasMicPerm = remember(refreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
     val hasNotifPerm = remember(refreshTick) {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    val isBatteryUnrestricted = remember(refreshTick) {
+        BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
     }
     val network = remember(refreshTick) { checkNetworkReadiness(context) }
 
@@ -280,6 +314,20 @@ fun LiveStreamingScreen(
                     actionLabel = if (config.micEnabled && !hasMicPerm) "Grant" else null,
                 ),
             )
+            add(
+                LiveCriterion(
+                    id = "battery",
+                    label = "Battery Optimization",
+                    detail = if (isBatteryUnrestricted) {
+                        "Unrestricted — stream stays stable in background"
+                    } else {
+                        "Optimized — Android may stop live capture while gaming"
+                    },
+                    passed = isBatteryUnrestricted,
+                    required = false,
+                    actionLabel = if (!isBatteryUnrestricted) "Settings" else null,
+                ),
+            )
         }
     }
 
@@ -292,6 +340,10 @@ fun LiveStreamingScreen(
         telemetry.status == LiveStatus.PAUSED
 
     fun launchCapturePrompt() {
+        if (config.countdownEnabled && countdownRemaining == 0) {
+            countdownRemaining = 3
+            return
+        }
         LiveBroadcastService.clearError()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -433,14 +485,50 @@ fun LiveStreamingScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "You can now minimize AloneTube and open any game or app. Your broadcast continues in the background with Mute and Stop controls in the notification bar.",
+                            text = "You can now minimize AloneTube and open any game or app. Your broadcast continues in the background with Shield, Mute, and Stop controls in the notification bar.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (telemetry.shieldActive) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Privacy Shield ON — viewers cannot see your screen right now.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    )
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            OutlinedButton(
+                                onClick = { LiveBroadcastService.toggleShield(context) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_toggle_shield_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    tint = if (telemetry.shieldActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (telemetry.shieldActive) "Shield OFF" else "Shield")
+                            }
                             OutlinedButton(
                                 onClick = { LiveBroadcastService.toggleMute(context) },
                                 shape = RoundedCornerShape(12.dp),
@@ -456,6 +544,11 @@ fun LiveStreamingScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (telemetry.micMuted) "Unmute" else "Mute")
                             }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             OutlinedButton(
                                 onClick = { LiveBroadcastService.togglePause(context) },
                                 shape = RoundedCornerShape(12.dp),
@@ -631,6 +724,7 @@ fun LiveStreamingScreen(
                                                     notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                                 }
                                                 "mic" -> micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                "battery" -> BatteryOptimizationHelper.openBatterySettings(context)
                                             }
                                         },
                                         modifier = Modifier.testTag("live_criteria_action_${c.id}"),
@@ -739,6 +833,13 @@ fun LiveStreamingScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     )
+                                    if (config.platform == LivePlatformPreset.YOUTUBE && !googleAuth.isClientIdConfigured) {
+                                        Text(
+                                            text = "Automatic YouTube stream-key fetching requires YouTube Data API OAuth (configure google_client_id in strings.xml with YouTube Live scope). Until then, open YouTube Studio, copy your stream key, and tap Paste below.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                        )
+                                    }
                                     if (config.platform.studioHelpUrl.isNotBlank()) {
                                         TextButton(
                                             onClick = { openExternalUrl(config.platform.studioHelpUrl) },
@@ -773,11 +874,31 @@ fun LiveStreamingScreen(
                                 placeholder = { Text("xxxx-xxxx-xxxx-xxxx") },
                                 leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
                                 trailingIcon = {
-                                    IconButton(onClick = { showStreamKey = !showStreamKey }) {
-                                        Icon(
-                                            imageVector = if (showStreamKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                            contentDescription = if (showStreamKey) "Hide stream key" else "Show stream key",
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                                if (clipText.isNotEmpty()) {
+                                                    updateConfig(config.copy(streamKey = clipText))
+                                                    onShowMessage("Stream key pasted and encrypted locally")
+                                                } else {
+                                                    onShowMessage("Clipboard is empty — copy your key from Studio first")
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("live_paste_key_btn"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentPaste,
+                                                contentDescription = "Paste stream key",
+                                            )
+                                        }
+                                        IconButton(onClick = { showStreamKey = !showStreamKey }) {
+                                            Icon(
+                                                imageVector = if (showStreamKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                                contentDescription = if (showStreamKey) "Hide stream key" else "Show stream key",
+                                            )
+                                        }
                                     }
                                 },
                                 visualTransformation = if (showStreamKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -875,31 +996,112 @@ fun LiveStreamingScreen(
                             }
                         }
 
-                        Button(
-                            onClick = { launchCapturePrompt() },
-                            enabled = canStart,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (config.mode == LiveBroadcastMode.RTMP_LIVE) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .testTag("live_start_btn"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = if (config.mode == LiveBroadcastMode.RTMP_LIVE) Icons.Filled.Podcasts else Icons.Filled.ScreenShare,
-                                contentDescription = null,
+                            Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Privacy Shield Auto-Mute Mic", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = "Mutes mic automatically when Shield hides your screen",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = config.shieldAutoMuteMic,
+                                onCheckedChange = { updateConfig(config.copy(shieldAutoMuteMic = it)) },
+                                modifier = Modifier.testTag("live_shield_mute_switch"),
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (config.mode == LiveBroadcastMode.RTMP_LIVE) "START LIVE STREAM" else "START SCREEN RECORDING",
-                                fontWeight = FontWeight.Bold,
+                        }
+
+                        if (config.mode == LiveBroadcastMode.RTMP_LIVE) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.Sync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto-Reconnect on Drop", style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = "Retries up to 3 times if RTMP connection drops",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = config.autoReconnect,
+                                    onCheckedChange = { updateConfig(config.copy(autoReconnect = it)) },
+                                    modifier = Modifier.testTag("live_auto_reconnect_switch"),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("3s Start Countdown", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = "Gives you 3 seconds to switch apps before going live",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = config.countdownEnabled,
+                                onCheckedChange = { updateConfig(config.copy(countdownEnabled = it)) },
+                                modifier = Modifier.testTag("live_countdown_switch"),
                             )
+                        }
+
+                        if (countdownRemaining > 0) {
+                            OutlinedButton(
+                                onClick = { countdownRemaining = 0 },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .testTag("live_cancel_countdown_btn"),
+                            ) {
+                                Text(
+                                    text = "Starting in $countdownRemaining… Tap to Cancel",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = { launchCapturePrompt() },
+                                enabled = canStart,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (config.mode == LiveBroadcastMode.RTMP_LIVE) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .testTag("live_start_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = if (config.mode == LiveBroadcastMode.RTMP_LIVE) Icons.Filled.Podcasts else Icons.Filled.ScreenShare,
+                                    contentDescription = null,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (config.mode == LiveBroadcastMode.RTMP_LIVE) "START LIVE STREAM" else "START SCREEN RECORDING",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
 
                         if (!canStart) {

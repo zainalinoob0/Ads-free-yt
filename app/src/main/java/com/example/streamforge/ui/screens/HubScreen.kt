@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -58,16 +59,23 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.streamforge.util.BatteryOptimizationHelper
 import com.example.streamforge.model.AdBlockStats
 import com.example.streamforge.model.AppFocusMode
 import com.example.streamforge.model.AppPreferences
@@ -424,7 +432,7 @@ private fun PluginsSection(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Safe declarative mode: .sfplugin ZIPs support manifest.json + rule/JS hooks. Executable .dex, .jar & .so binaries are blocked.",
+                        text = "Universal safe mode: import .sfplugin, .zip (including nested folders), .json, .js, .txt, .hosts, or plain rule lists. Executable .dex, .jar, .so & .apk binaries are blocked.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
@@ -438,7 +446,7 @@ private fun PluginsSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    onClick = { pluginPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                    onClick = { pluginPicker.launch(arrayOf("*/*")) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -446,7 +454,7 @@ private fun PluginsSection(
                 ) {
                     Icon(Icons.Filled.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Import .sfplugin")
+                    Text("Import Plugin File")
                 }
                 OutlinedButton(
                     onClick = onInstallSamplePlugin,
@@ -484,7 +492,7 @@ private fun PluginsSection(
                 EmptyStateCard(
                     icon = Icons.Filled.Extension,
                     title = "No plugins installed",
-                    message = "Import a .sfplugin archive or install the built-in CleanStream Shield sample to add custom filter regex rules and plugin:// resolvers.",
+                    message = "Import any .sfplugin, .zip, .json, .js, .txt, or .hosts rule file — or install the built-in CleanStream Shield sample to add custom filters and resolvers.",
                     accent = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1164,6 +1172,77 @@ private fun DownloadsSection(
                         ) {
                             Text("Clear All ($offlineReadyCount)", maxLines = 1)
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            val dlContext = LocalContext.current
+            val dlLifecycle = LocalLifecycleOwner.current
+            var batteryTick by remember { mutableIntStateOf(0) }
+            DisposableEffect(dlLifecycle) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) batteryTick++
+                }
+                dlLifecycle.lifecycle.addObserver(observer)
+                onDispose { dlLifecycle.lifecycle.removeObserver(observer) }
+            }
+            val isUnrestricted = remember(batteryTick) {
+                BatteryOptimizationHelper.isIgnoringBatteryOptimizations(dlContext)
+            }
+            Surface(
+                color = if (isUnrestricted) {
+                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BatterySaver,
+                            contentDescription = null,
+                            tint = if (isUnrestricted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Background Battery Optimization",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                text = if (isUnrestricted) {
+                                    "Unrestricted — downloads keep running cleanly in the background."
+                                } else {
+                                    "Android may pause or kill background download workers while optimized. Set AloneTube to Unrestricted for best results."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill(
+                            text = if (isUnrestricted) "UNRESTRICTED" else "OPTIMIZED",
+                            color = if (isUnrestricted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { BatteryOptimizationHelper.openBatterySettings(dlContext) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dl_battery_opt_btn"),
+                    ) {
+                        Icon(Icons.Filled.BatterySaver, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isUnrestricted) "Review Battery Settings" else "Open Battery Optimization Settings")
                     }
                 }
             }

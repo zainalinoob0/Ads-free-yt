@@ -20,6 +20,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -63,6 +65,7 @@ class LiveBroadcastService : Service() {
         const val ACTION_STOP = "com.example.alonetube.live.STOP"
         const val ACTION_TOGGLE_MUTE = "com.example.alonetube.live.TOGGLE_MUTE"
         const val ACTION_TOGGLE_PAUSE = "com.example.alonetube.live.TOGGLE_PAUSE"
+        const val ACTION_TOGGLE_SHIELD = "com.example.alonetube.live.TOGGLE_SHIELD"
 
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
@@ -112,6 +115,13 @@ class LiveBroadcastService : Service() {
             runCatching { context.startService(intent) }
         }
 
+        fun toggleShield(context: Context) {
+            val intent = Intent(context, LiveBroadcastService::class.java).apply {
+                action = ACTION_TOGGLE_SHIELD
+            }
+            runCatching { context.startService(intent) }
+        }
+
         fun clearError() {
             if (_telemetry.value.status == LiveStatus.ERROR) {
                 _telemetry.value = LiveTelemetry()
@@ -128,6 +138,8 @@ class LiveBroadcastService : Service() {
     private var inputSurface: Surface? = null
     private var audioEncoder: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     private var rtmpPublisher: RtmpPublisher? = null
     private var muxer: MediaMuxer? = null
     private var muxerLock = Any()
@@ -145,9 +157,13 @@ class LiveBroadcastService : Service() {
     @Volatile private var running = false
     @Volatile private var micMuted = false
     @Volatile private var videoPaused = false
+    @Volatile private var shieldActive = false
+    @Volatile private var micMutedBeforeShield = false
+    @Volatile private var reconnecting = false
     @Volatile private var startNano = 0L
     @Volatile private var framesSent = 0L
     @Volatile private var droppedFrames = 0L
+    @Volatile private var consecutiveSendFailures = 0
     @Volatile private var recordedBytes = 0L
     @Volatile private var cachedVideoFormat: MediaFormat? = null
     @Volatile private var cachedAudioFormat: MediaFormat? = null
@@ -176,7 +192,37 @@ class LiveBroadcastService : Service() {
                 _telemetry.update {
                     it.copy(
                         status = if (videoPaused) LiveStatus.PAUSED else LiveStatus.LIVE,
-                        statusMessage = if (videoPaused) "Video paused (tap Resume)" else if (it.mode == LiveBroadcastMode.RTMP_LIVE) "LIVE" else "Recording screen",
+                        statusMessage = when {
+                            shieldActive -> "SHIELD ACTIVE — Screen hidden from viewers"
+                            videoPaused -> "Video paused (tap Resume)"
+                            it.mode == LiveBroadcastMode.RTMP_LIVE -> "LIVE"
+                            else -> "Recording screen"
+                        },
+                    )
+                }
+                updateNotification()
+                return START_STICKY
+            }
+            ACTION_TOGGLE_SHIELD -> {
+                shieldActive = !shieldActive
+                if (activeConfig?.shieldAutoMuteMic == true) {
+                    if (shieldActive) {
+                        micMutedBeforeShield = micMuted
+                        micMuted = true
+                    } else {
+                        micMuted = micMutedBeforeShield
+                    }
+                }
+                _telemetry.update {
+                    it.copy(
+                        shieldActive = shieldActive,
+                        micMuted = micMuted,
+                        statusMessage = when {
+                            shieldActive -> "SHIELD ACTIVE — Screen hidden from viewers"
+                            videoPaused -> "Video paused (tap Resume)"
+                            it.mode == LiveBroadcastMode.RTMP_LIVE -> "LIVE on ${activeConfig?.platform?.label ?: "RTMP"}"
+                            else -> "Recording screen"
+                        },
                     )
                 }
                 updateNotification()
@@ -241,8 +287,12 @@ class LiveBroadcastService : Service() {
         running = true
         micMuted = !useMic
         videoPaused = false
+        shieldActive = false
+        micMutedBeforeShield = false
+        reconnecting = false
         framesSent = 0L
         droppedFrames = 0L
+        consecutiveSendFailures = 0
         recordedBytes = 0L
         cachedVideoFormat = null
         cachedAudioFormat = null
@@ -390,6 +440,16 @@ class LiveBroadcastService : Service() {
         }
         audioRecord = record
         audioEncoder = aEnc
+        runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+            }
+        }
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+            }
+        }
         record.startRecording()
 
         audioFeedJob = scope.launch {
@@ -470,7 +530,7 @@ class LiveBroadcastService : Service() {
                     }
                     outIdx >= 0 -> {
                         val outBuf = enc.getOutputBuffer(outIdx)
-                        if (outBuf != null && info.size > 0 && !videoPaused) {
+                        if (outBuf != null && info.size > 0 && !videoPaused && !shieldActive) {
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                                 val data = ByteArray(info.size)
                                 outBuf.position(info.offset)
@@ -478,10 +538,19 @@ class LiveBroadcastService : Service() {
                                 outBuf.get(data)
                                 val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                                 val tsMs = (info.presentationTimeUs / 1000L).coerceAtLeast(0L)
-                                val sentOk = rtmpPublisher?.let { pub ->
+                                val pub = rtmpPublisher
+                                val sentOk = if (pub != null && !reconnecting) {
                                     runCatching { pub.sendVideoFrame(data, tsMs, isKey) }.isSuccess
-                                } ?: true
-                                if (sentOk) framesSent++ else droppedFrames++
+                                } else {
+                                    pub == null
+                                }
+                                if (sentOk) {
+                                    framesSent++
+                                    consecutiveSendFailures = 0
+                                } else {
+                                    droppedFrames++
+                                    consecutiveSendFailures++
+                                }
 
                                 synchronized(muxerLock) {
                                     if (muxerStarted && muxerVideoTrack >= 0) {
@@ -491,10 +560,19 @@ class LiveBroadcastService : Service() {
                                         recordedBytes += info.size
                                     }
                                 }
-                                if (rtmpPublisher != null && !sentOk && droppedFrames > 120) {
-                                    stopBroadcast(isError = true, message = "Lost connection to streaming server")
-                                    runCatching { enc.releaseOutputBuffer(outIdx, false) }
-                                    return@launch
+                                if (pub != null && !sentOk && consecutiveSendFailures >= 30 && !reconnecting) {
+                                    if (activeConfig?.autoReconnect == true) {
+                                        val recovered = tryReconnectRtmp()
+                                        if (!recovered && running) {
+                                            stopBroadcast(isError = true, message = "Lost connection to streaming server")
+                                            runCatching { enc.releaseOutputBuffer(outIdx, false) }
+                                            return@launch
+                                        }
+                                    } else {
+                                        stopBroadcast(isError = true, message = "Lost connection to streaming server")
+                                        runCatching { enc.releaseOutputBuffer(outIdx, false) }
+                                        return@launch
+                                    }
                                 }
                             }
                         }
@@ -503,6 +581,67 @@ class LiveBroadcastService : Service() {
                 }
             }
         }
+    }
+
+    private suspend fun tryReconnectRtmp(): Boolean {
+        val cfg = activeConfig ?: return false
+        reconnecting = true
+        val backoffs = listOf(2_000L, 4_000L, 6_000L)
+        for ((idx, waitMs) in backoffs.withIndex()) {
+            if (!running) {
+                reconnecting = false
+                return false
+            }
+            _telemetry.update {
+                it.copy(
+                    status = LiveStatus.CONNECTING,
+                    statusMessage = "Reconnecting… (${idx + 1}/${backoffs.size})",
+                )
+            }
+            updateNotification()
+            runCatching { rtmpPublisher?.close() }
+            rtmpPublisher = null
+            delay(waitMs)
+            val attempt = runCatching {
+                val pub = RtmpPublisher()
+                pub.connectAndPublish(
+                    rtmpUrl = cfg.rtmpUrl,
+                    streamKey = cfg.streamKey,
+                    width = cfg.resolvedWidth(),
+                    height = cfg.resolvedHeight(),
+                    fps = cfg.quality.fps,
+                    videoBitrateKbps = cfg.quality.videoBitrateBps / 1000,
+                    audioBitrateKbps = cfg.quality.audioBitrateBps / 1000,
+                    sampleRate = 44_100,
+                    stereo = true,
+                )
+                cachedVideoFormat?.let { vFmt ->
+                    val sps = vFmt.getByteBuffer("csd-0")?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
+                    val pps = vFmt.getByteBuffer("csd-1")?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
+                    if (sps != null && pps != null) pub.sendAvcSequenceHeader(sps, pps)
+                }
+                cachedAudioFormat?.getByteBuffer("csd-0")?.let { csd ->
+                    val asc = ByteArray(csd.remaining()).also { csd.duplicate().get(it) }
+                    pub.sendAacSequenceHeader(asc)
+                }
+                pub
+            }
+            if (attempt.isSuccess) {
+                rtmpPublisher = attempt.getOrNull()
+                consecutiveSendFailures = 0
+                reconnecting = false
+                _telemetry.update {
+                    it.copy(
+                        status = if (videoPaused) LiveStatus.PAUSED else LiveStatus.LIVE,
+                        statusMessage = if (shieldActive) "SHIELD ACTIVE — Screen hidden from viewers" else "Reconnected • LIVE on ${cfg.platform.label}",
+                    )
+                }
+                updateNotification()
+                return true
+            }
+        }
+        reconnecting = false
+        return false
     }
 
     private fun tryStartMuxer() {
@@ -564,6 +703,8 @@ class LiveBroadcastService : Service() {
 
         runCatching { virtualDisplay?.release() }; virtualDisplay = null
         runCatching { mediaProjection?.stop() }; mediaProjection = null
+        runCatching { noiseSuppressor?.release() }; noiseSuppressor = null
+        runCatching { echoCanceler?.release() }; echoCanceler = null
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }; audioRecord = null
         runCatching { audioEncoder?.stop() }
@@ -594,6 +735,7 @@ class LiveBroadcastService : Service() {
                 status = if (isError) LiveStatus.ERROR else LiveStatus.IDLE,
                 statusMessage = message,
                 errorMessage = if (isError) message else null,
+                shieldActive = false,
                 bitrateKbps = 0,
                 fps = 0,
                 lastRecordingPath = savedFile?.absolutePath ?: it.lastRecordingPath,
@@ -622,9 +764,10 @@ class LiveBroadcastService : Service() {
         val mm = t.elapsedSeconds / 60
         val ss = t.elapsedSeconds % 60
         val timer = String.format(Locale.US, "%02d:%02d", mm, ss)
-        val statusText = when (t.status) {
-            LiveStatus.PAUSED -> "Paused • $timer"
-            LiveStatus.LIVE -> "${if (t.mode == LiveBroadcastMode.RTMP_LIVE) "LIVE" else "REC"} • $timer • ${t.bitrateKbps} kbps"
+        val statusText = when {
+            t.shieldActive -> "SHIELD ON • $timer"
+            t.status == LiveStatus.PAUSED -> "Paused • $timer"
+            t.status == LiveStatus.LIVE -> "${if (t.mode == LiveBroadcastMode.RTMP_LIVE) "LIVE" else "REC"} • $timer • ${t.bitrateKbps} kbps"
             else -> t.statusMessage
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -652,6 +795,12 @@ class LiveBroadcastService : Service() {
             Intent(this, LiveBroadcastService::class.java).apply { action = ACTION_TOGGLE_MUTE },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val shieldIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, LiveBroadcastService::class.java).apply { action = ACTION_TOGGLE_SHIELD },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setContentTitle(title)
@@ -660,7 +809,8 @@ class LiveBroadcastService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, if (micMuted) "Unmute Mic" else "Mute Mic", muteIntent)
+            .addAction(0, if (shieldActive) "Shield OFF" else "Shield ON", shieldIntent)
+            .addAction(0, if (micMuted) "Unmute" else "Mute", muteIntent)
             .addAction(0, "Stop Live", stopIntent)
             .build()
     }
