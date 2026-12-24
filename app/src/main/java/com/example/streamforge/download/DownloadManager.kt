@@ -110,13 +110,14 @@ class DownloadManager(
         val categoryFolder = categoryFolderName(isShort = isShort, isAudio = isAudioFile)
         val targetDir = File(downloadsDir, categoryFolder).apply { mkdirs() }
         val item = DownloadItem(
-            id = id,
-            title = displayTitle,
-            url = resolvedUrl,
-            scheme = scheme,
-            status = DownloadStatus.QUEUED,
-            localPath = File(targetDir, sanitizeFileName(displayTitle)).absolutePath,
-            safTreeUri = safTreeUri?.toString(),
+    title = displayTitle,
+    url = resolvedUrl,
+    scheme = scheme,
+    status = DownloadStatus.QUEUED,
+    localPath = File(targetDir, safeFileName),
+    safTreeUri = safTreeUri?.toString(),
+    isAutoSaved = true,
+)
             isShort = isShort && !isAudioFile,
             isAutoSaved = isAutoSaved,
             qualityLabel = qualityLabel,
