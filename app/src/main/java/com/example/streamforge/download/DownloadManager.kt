@@ -473,14 +473,17 @@ class DownloadManager(
 
         var activeRes: okhttp3.Response? = null
         var lastErr = "Download failed"
+        var offset = existingOffset
+        var curEtag = etag
+        var resetAfter416 = false
         for (ua in uaCandidates) {
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", ua)
                 .header("Accept", "*/*")
-            if (existingOffset > 0L) {
-                reqBuilder.header("Range", "bytes=$existingOffset-")
-                etag?.let { reqBuilder.header("If-Range", it) }
+            if (offset > 0L) {
+                reqBuilder.header("Range", "bytes=$offset-")
+                curEtag?.let { reqBuilder.header("If-Range", it) }
             }
             val res = httpClient.newCall(reqBuilder.build()).execute()
             val code = res.code
@@ -488,13 +491,36 @@ class DownloadManager(
                 activeRes = res
                 break
             } else {
-                lastErr = if (code == 403) {
-                    "HTTP 403 Forbidden — access restricted by server"
-                } else {
-                    "HTTP $code ${res.message}"
-                }
                 res.close()
-                if (code != 416) {
+                if (code == 416 && !resetAfter416) {
+                    resetAfter416 = true
+                    runCatching { outFile.delete() }
+                    offset = 0L
+                    curEtag = null
+                    val freshReq = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", ua)
+                        .header("Accept", "*/*")
+                        .build()
+                    val retryRes = httpClient.newCall(freshReq).execute()
+                    if (retryRes.isSuccessful) {
+                        activeRes = retryRes
+                        break
+                    } else {
+                        lastErr = if (retryRes.code == 403) {
+                            "HTTP 403 Forbidden — access restricted by server"
+                        } else {
+                            "HTTP ${retryRes.code} ${retryRes.message}"
+                        }
+                        retryRes.close()
+                        error(lastErr)
+                    }
+                } else {
+                    lastErr = if (code == 403) {
+                        "HTTP 403 Forbidden — access restricted by server"
+                    } else {
+                        "HTTP $code ${res.message}"
+                    }
                     error(lastErr)
                 }
             }
@@ -504,18 +530,18 @@ class DownloadManager(
         res.use {
             val body = res.body ?: error("Empty response body")
             val isPartial = res.code == 206
-            val resEtag = res.header("ETag") ?: etag
+            val resEtag = res.header("ETag") ?: curEtag
             val acceptRanges = res.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true || isPartial
 
             val totalBytes = if (isPartial) {
                 res.header("Content-Range")?.substringAfter('/')?.toLongOrNull()
-                    ?: (existingOffset + body.contentLength())
+                    ?: (offset + body.contentLength())
             } else {
                 body.contentLength()
             }
 
-            val append = isPartial && existingOffset > 0L
-            var downloaded = if (append) existingOffset else 0L
+            val append = isPartial && offset > 0L
+            var downloaded = if (append) offset else 0L
             var lastReport = System.currentTimeMillis()
             var bytesSinceReport = 0L
 

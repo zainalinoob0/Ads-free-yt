@@ -857,6 +857,7 @@ private fun DownloadsSection(
                     val savedVideosCount = downloads.count { !isAudioItem(it) && !isShortItem(it) && it.status == DownloadStatus.COMPLETED }
                     val savedShortsCount = downloads.count { !isAudioItem(it) && isShortItem(it) && it.status == DownloadStatus.COMPLETED }
                     val activeSavingCount = downloads.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+                    val failedCount = downloads.count { it.status == DownloadStatus.FAILED }
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(12.dp),
@@ -872,15 +873,22 @@ private fun DownloadsSection(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = if (activeSavingCount > 0) {
-                                    "Auto-downloading $activeSavingCount item(s) in background…"
-                                } else if (autoOfflineDownloadEnabled) {
-                                    "Watching YouTube feeds & Shorts to save allowed videos automatically"
-                                } else {
-                                    "Turn ON Smart Downloads to auto-save like YouTube Premium"
+                                text = when {
+                                    activeSavingCount > 0 ->
+                                        "Auto-downloading $activeSavingCount item(s) in background…"
+                                    failedCount > 0 ->
+                                        "$failedCount item(s) restricted/failed (e.g. HTTP 403). Direct allowed links, magnet:, and plugin:// downloads work normally."
+                                    autoOfflineDownloadEnabled ->
+                                        "Watching feeds & Shorts to save allowed items automatically"
+                                    else ->
+                                        "Turn ON Smart Downloads to auto-save allowed videos & Shorts"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (failedCount > 0 && activeSavingCount == 0) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
                     }

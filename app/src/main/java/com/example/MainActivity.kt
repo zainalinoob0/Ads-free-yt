@@ -683,9 +683,10 @@ private fun StreamForgeRoot(
         }
     }
 
-    // Hide floating menu while playing a video/Short, in Settings, or in Picture-in-Picture
+    // Keep the 3-dot menu (Download Video/Audio, PiP, Auto-Save, Quality) visible in portrait playback.
+    // Hide only in PiP, Settings, or immersive landscape fullscreen/watch mode.
     val showMenu = !isInPip &&
-        !(isMediaPlaying && isWatchOrShortsPage) &&
+        !(isLandscape && (isFullscreenActive || isWatchOrShortsPage)) &&
         !(selectedTab == MainTab.FORGE && selectedHubTab == HubSubTab.SETTINGS)
     val offlineReadyCount = downloads.count { it.status == DownloadStatus.COMPLETED }
 
