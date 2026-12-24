@@ -11,6 +11,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -33,10 +39,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Info
@@ -48,6 +57,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
@@ -93,6 +103,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -151,6 +164,7 @@ fun LiveStreamingScreen(
     val livePrefs = remember(context) { LivePreferences(context) }
     var config by remember { mutableStateOf(livePrefs.load()) }
     var showStreamKey by remember { mutableStateOf(false) }
+    var showDesktopStudioDialog by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
     val telemetry by LiveBroadcastService.telemetry.collectAsStateWithLifecycle()
@@ -835,19 +849,33 @@ fun LiveStreamingScreen(
                                     )
                                     if (config.platform == LivePlatformPreset.YOUTUBE && !googleAuth.isClientIdConfigured) {
                                         Text(
-                                            text = "Automatic YouTube stream-key fetching requires YouTube Data API OAuth (configure google_client_id in strings.xml with YouTube Live scope). Until then, open YouTube Studio, copy your stream key, and tap Paste below.",
+                                            text = "Automatic YouTube stream-key fetching requires YouTube Data API OAuth (configure google_client_id in strings.xml with YouTube Live scope). Use Desktop Studio below to sign in, copy your key, and launch live streaming right away.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                                         )
                                     }
                                     if (config.platform.studioHelpUrl.isNotBlank()) {
-                                        TextButton(
-                                            onClick = { openExternalUrl(config.platform.studioHelpUrl) },
-                                            modifier = Modifier.testTag("live_open_studio_btn"),
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Open ${config.platform.label} Studio")
+                                            Button(
+                                                onClick = { showDesktopStudioDialog = true },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.testTag("live_open_desktop_studio_btn"),
+                                            ) {
+                                                Icon(Icons.Filled.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Desktop Studio (Get Key)")
+                                            }
+                                            TextButton(
+                                                onClick = { openExternalUrl(config.platform.studioHelpUrl) },
+                                                modifier = Modifier.testTag("live_open_studio_btn"),
+                                            ) {
+                                                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("External Browser")
+                                            }
                                         }
                                     }
                                 }
@@ -1153,6 +1181,224 @@ fun LiveStreamingScreen(
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+    }
+
+    if (showDesktopStudioDialog && config.platform.studioHelpUrl.isNotBlank()) {
+        DesktopStudioDialog(
+            platformLabel = config.platform.label,
+            initialUrl = config.platform.studioHelpUrl,
+            onDismiss = { showDesktopStudioDialog = false },
+            onPasteKey = { andStartLive ->
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                if (clipText.isNotEmpty()) {
+                    val nextConfig = config.copy(streamKey = clipText)
+                    updateConfig(nextConfig)
+                    showDesktopStudioDialog = false
+                    if (andStartLive) {
+                        val ready = authAccount != null &&
+                            (network.connected && (network.upstreamKbps == 0 || network.upstreamKbps >= nextConfig.quality.minUploadKbps)) &&
+                            (nextConfig.rtmpUrl.trim().startsWith("rtmp://", true) || nextConfig.rtmpUrl.trim().startsWith("rtmps://", true))
+                        if (ready) {
+                            onShowMessage("Stream key saved — requesting screen-share permission to go live")
+                            launchCapturePrompt()
+                        } else {
+                            onShowMessage("Stream key pasted — complete remaining criteria above to go live")
+                        }
+                    } else {
+                        onShowMessage("Stream key pasted and encrypted locally")
+                    }
+                } else {
+                    onShowMessage("Clipboard is empty — copy your Stream Key from ${config.platform.label} Studio first")
+                }
+            },
+        )
+    }
+}
+
+private const val STUDIO_DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+@Composable
+private fun DesktopStudioDialog(
+    platformLabel: String,
+    initialUrl: String,
+    onDismiss: () -> Unit,
+    onPasteKey: (startLive: Boolean) -> Unit,
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var currentUrl by remember { mutableStateOf(initialUrl) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val wv = webViewRef
+                                    if (wv != null && wv.canGoBack()) wv.goBack() else onDismiss()
+                                },
+                                modifier = Modifier.testTag("desktop_studio_back_btn"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$platformLabel • Desktop Mode",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Open Go Live, copy your Stream Key, then tap below",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { webViewRef?.reload() },
+                                modifier = Modifier.testTag("desktop_studio_reload_btn"),
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Reload")
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("desktop_studio_close_btn"),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Close")
+                            }
+                        }
+                        if (loadProgress in 1..99) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(loadProgress / 100f)
+                                    .height(2.dp)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                    }
+                }
+
+                AndroidView(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                userAgentString = STUDIO_DESKTOP_USER_AGENT
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                setSupportZoom(true)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            }
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val url = request?.url?.toString().orEmpty()
+                                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                                        currentUrl = url
+                                        return false
+                                    }
+                                    return true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (!url.isNullOrBlank()) currentUrl = url
+                                    loadProgress = 100
+                                }
+                            }
+                            loadUrl(initialUrl)
+                            webViewRef = this
+                        }
+                    },
+                    onRelease = { wv ->
+                        wv.stopLoading()
+                        wv.destroy()
+                        if (webViewRef === wv) webViewRef = null
+                    },
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = currentUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onPasteKey(false) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_studio_paste_return_btn"),
+                            ) {
+                                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Paste Key", maxLines = 1)
+                            }
+                            Button(
+                                onClick = { onPasteKey(true) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .testTag("live_studio_go_live_btn"),
+                            ) {
+                                Icon(Icons.Filled.ScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Paste & Go Live", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
