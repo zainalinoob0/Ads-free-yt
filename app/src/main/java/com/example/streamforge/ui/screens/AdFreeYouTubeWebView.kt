@@ -1287,6 +1287,26 @@ private fun buildNouTubeInjectionJs(
             window.__sfReportedAutoIds.add(id);
             urls.push(normalizeYtWatchUrl(raw, id));
           }
+          // Non-YouTube website fallback: detect direct <video>, <source>, <audio>, and media links
+          if (urls.length < 100 && (force || location.hostname.indexOf('youtube.com') === -1)) {
+            const mediaExtRe = /\.(mp4|webm|m4v|mov|mkv|m4a|mp3|ogg|opus|aac|flac)(?:[?#]|$)/i;
+            const mediaNodes = Array.from(document.querySelectorAll('video[src], video source[src], audio[src], audio source[src], a[href]'));
+            for (const el of mediaNodes) {
+              if (urls.length >= 100) break;
+              const raw = el.currentSrc || el.src || el.href || el.getAttribute('src') || el.getAttribute('href') || '';
+              if (!raw || raw.startsWith('blob:') || raw.startsWith('data:')) continue;
+              if (!/^https?:\/\//i.test(raw)) continue;
+              if (!mediaExtRe.test(raw) && el.tagName !== 'VIDEO' && el.tagName !== 'SOURCE') continue;
+              if (el.tagName === 'A' && !mediaExtRe.test(raw)) continue;
+              if (el.tagName === 'SOURCE' && !mediaExtRe.test(raw)) continue;
+              if (el.tagName === 'VIDEO' && !mediaExtRe.test(raw)) continue;
+              if (isAdOrSponsoredAnchor(el, raw)) continue;
+              const cleanMedia = raw.split('#')[0];
+              if (window.__sfReportedAutoIds.has(cleanMedia)) continue;
+              window.__sfReportedAutoIds.add(cleanMedia);
+              urls.push(cleanMedia);
+            }
+          }
           if (urls.length > 0 || force) {
             reportRecommendedList(urls, !!force);
           }

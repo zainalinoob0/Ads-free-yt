@@ -499,6 +499,10 @@ private fun StreamForgeRoot(
     val lastHookLog by viewModel.lastHookLog.collectAsStateWithLifecycle()
     val extensionTestResult by viewModel.extensionTestResult.collectAsStateWithLifecycle()
     val apifyState by viewModel.apifyState.collectAsStateWithLifecycle()
+    val proxyState by viewModel.proxyState.collectAsStateWithLifecycle()
+    val batchQueryState by viewModel.batchQueryState.collectAsStateWithLifecycle()
+    val discoveredSiteMedia by viewModel.discoveredSiteMedia.collectAsStateWithLifecycle()
+    val isScanningSite by viewModel.isScanningSite.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val authAccount by viewModel.authAccount.collectAsStateWithLifecycle()
@@ -882,189 +886,13 @@ private fun StreamForgeRoot(
             }
 
             if (selectedTab == MainTab.FORGE) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .zIndex(3f),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    HubScreen(
-                        selectedSubTab = selectedHubTab,
-                        pasteInput = pasteInput,
-                        curatedStreams = viewModel.curatedStreams,
-                        history = history,
-                        torrents = torrents,
-                        torrentServerRunning = serverRunning,
-                        torrentServerPort = serverPort,
-                        plugins = plugins,
-                        allExtensionsEnabled = allExtensionsEnabled,
-                        lastHookLog = lastHookLog,
-                        extensionTestResult = extensionTestResult,
-                        apifyState = apifyState,
-                        downloads = downloads,
-                        adBlockStats = adBlockStats,
-                        customRules = customRules,
-                        bundledHosts = bundledHosts,
-                        adTestResult = adTestResult,
-                        accounts = accounts,
-                        authAccount = authAccount,
-                        rssChannelCount = rssChannels.size,
-                        customDownloadSites = customDownloadSites,
-                        preferences = prefs,
-                        onCloseToVideo = { viewModel.selectTab(MainTab.VIDEO) },
-                        onSelectSubTab = viewModel::selectHubSubTab,
-                        onNavigateTab = viewModel::selectTab,
-                        onPasteInputChange = viewModel::updatePasteInput,
-                        onSubmitSmartInput = { input -> viewModel.submitSmartInput(input, context) },
-                        onPlayCurated = { stream -> viewModel.playCuratedStream(stream, context) },
-                        onDownloadCurated = { stream ->
-                            requestNotificationsIfNeeded()
-                            viewModel.enqueueDownload(stream.url, stream.title)
-                        },
-                        onOpenHistory = { entry ->
-                            when (entry.sourceType) {
-                                SourceType.YOUTUBE, SourceType.MAGNET -> viewModel.submitSmartInput(entry.url, context)
-                                else -> viewModel.launchPlayer(
-                                    context,
-                                    MediaLaunchRequest(
-                                        url = entry.url,
-                                        title = entry.title,
-                                        subtitle = entry.subtitle,
-                                        sourceLabel = entry.sourceType.name,
-                                    ),
-                                )
-                            }
-                        },
-                        onOpenAccountManager = viewModel::openAccountSheet,
-                        onAddDownloadSite = viewModel::addCustomDownloadSite,
-                        onRemoveDownloadSite = viewModel::removeCustomDownloadSite,
-                        onOpenDownloadSite = { site -> viewModel.openCustomDownloadSite(site, currentActiveMediaUrl()) },
-                        onAddMagnet = viewModel::addMagnet,
-                        onImportTorrentFile = viewModel::importTorrentFile,
-                        onStreamTorrent = { item ->
-                            val streamUrl = item.localStreamUrl ?: return@HubScreen
-                            viewModel.launchPlayer(
-                                context,
-                                MediaLaunchRequest(
-                                    url = streamUrl,
-                                    title = item.name,
-                                    subtitle = "127.0.0.1:${serverPort ?: 8888}",
-                                    sourceLabel = "Torrent",
-                                    isLocalTorrent = true,
-                                ),
-                            )
-                        },
-                        onPauseResumeTorrent = viewModel::pauseOrResumeTorrent,
-                        onRemoveTorrent = viewModel::removeTorrent,
-                        onLoadDemoWebSeed = {
-                            val sintel = viewModel.curatedStreams.firstOrNull { it.isTorrentDemo }
-                            if (sintel != null) viewModel.playCuratedStream(sintel, context)
-                        },
-                        onImportPlugin = viewModel::importSfPlugin,
-                        onImportPluginUrl = viewModel::importExtensionFromUrl,
-                        onInstallSamplePlugin = viewModel::installSamplePlugin,
-                        onSetAllExtensionsEnabled = viewModel::setAllExtensionsEnabled,
-                        onTogglePlugin = viewModel::togglePlugin,
-                        onTogglePluginHook = viewModel::togglePluginHook,
-                        onUpdatePluginDetails = viewModel::updatePluginDetails,
-                        onAddPluginFilterRule = viewModel::addPluginFilterRule,
-                        onRemovePluginFilterRule = viewModel::removePluginFilterRule,
-                        onAddPluginRewriteRule = viewModel::addPluginRewriteRule,
-                        onRemovePluginRewriteRule = viewModel::removePluginRewriteRule,
-                        onUpdatePluginFromSource = viewModel::updatePluginFromSource,
-                        onCleanBrokenExtensions = viewModel::cleanBrokenExtensions,
-                        onClearAllExtensions = viewModel::clearAllExtensions,
-                        onSyncExtensionsNow = viewModel::syncExtensionsNow,
-                        onTestExtensionUrl = viewModel::testExtensionUrl,
-                        onRemovePlugin = viewModel::removePlugin,
-                        onSaveApifyConfig = viewModel::saveApifyConfig,
-                        onToggleApifyEnabled = viewModel::toggleApifyEnabled,
-                        onToggleApifyAutoFallback = viewModel::toggleApifyAutoFallback,
-                        onRefreshApifyUsage = { viewModel.refreshApifyUsage(silent = false) },
-                        onClearApifyToken = viewModel::clearApifyToken,
-                        onEnqueueDownload = { url ->
-                            requestNotificationsIfNeeded()
-                            viewModel.enqueueDownload(url)
-                        },
-                        onEnqueueBulkDownloads = { rawText ->
-                            requestNotificationsIfNeeded()
-                            viewModel.enqueueBulkDownloads(rawText)
-                        },
-                        onPauseDownload = viewModel::pauseDownload,
-                        onResumeDownload = viewModel::resumeDownload,
-                        onRemoveDownload = viewModel::removeDownload,
-                        onPlayDownload = ::playLocalDownload,
-                        onExtractAudio = viewModel::extractAudioFromDownload,
-                        onToggleAdBlock = viewModel::setAdBlockEnabled,
-                        onToggleHtmlStrip = viewModel::setHtmlStripEnabled,
-                        onAddCustomRule = viewModel::addCustomBlockRule,
-                        onRemoveCustomRule = viewModel::removeCustomBlockRule,
-                        onTestAdBlockUrl = viewModel::testAdBlockUrl,
-                        onClearAdLogs = viewModel::clearAdBlockLogs,
-                        onToggleDarkTheme = viewModel::setDarkTheme,
-                        onToggleSponsorSkip = viewModel::setSponsorSkip,
-                        onTogglePip = viewModel::setPipEnabled,
-                        onSetPipSeekSeconds = viewModel::setPipSeekSeconds,
-                        onToggleOfflineMode = viewModel::setOfflineModeEnabled,
-                        onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
-                        onToggleAutoDownloadWifiOnly = viewModel::setAutoDownloadWifiOnly,
-                        onToggleAutoDownloadVideos = viewModel::setAutoDownloadVideos,
-                        onToggleAutoDownloadShorts = viewModel::setAutoDownloadShorts,
-                        onSyncSmartDownloads = {
-                            requestNotificationsIfNeeded()
-                            viewModel.syncSmartDownloadsNow()
-                        },
-                        onOpenOfflineVideos = {
-                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_VIDEOS)
-                        },
-                        onOpenOfflineShorts = {
-                            OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_SHORTS)
-                        },
-                        onSetAutoDownloadQuality = viewModel::setAutoDownloadQuality,
-                        onSetAutoDownloadStorageMode = viewModel::setAutoDownloadStorageMode,
-                        onSetSmartStorageLimitMb = viewModel::setSmartStorageLimitMb,
-                        onPickCustomDownloadFolder = { uri -> viewModel.setCustomDownloadFolder(context, uri) },
-                        onRevokeCustomDownloadFolder = { viewModel.revokeCustomDownloadFolder(context) },
-                        hasCustomFolderPermission = remember(prefs.customDownloadFolderUri) {
-                            viewModel.hasCustomFolderPermission(context)
-                        },
-                        deviceFreeBytes = remember(downloads) { viewModel.getDeviceFreeStorageBytes(context) },
-                        deviceTotalBytes = remember(downloads) { viewModel.getDeviceTotalStorageBytes(context) },
-                        onExportDownloadToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
-                        onClearAutoSavedDownloads = viewModel::clearAutoSavedOfflineFiles,
-                        onClearAllDownloads = viewModel::clearAllOfflineFiles,
-                        onSetFocusMode = viewModel::setFocusMode,
-                        onSelectCategory = viewModel::selectCategory,
-                        onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
-                        onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
-                        onToggleUseExternalPlayer = viewModel::setUseExternalPlayer,
-                        onToggleBlockShorts = viewModel::setBlockShortsEnabled,
-                        onToggleHideShortsNavbar = viewModel::setHideShortsNavbar,
-                        onToggleHideHomeFeed = viewModel::setHideHomeFeed,
-                        onToggleHideRelated = viewModel::setHideRelatedVideos,
-                        onToggleHideEndScreens = viewModel::setHideEndScreens,
-                        onToggleHideMixPlaylist = viewModel::setHideMixPlaylist,
-                        onToggleHideCommunityPosts = viewModel::setHideCommunityPosts,
-                        onToggleHideAskAi = viewModel::setHideAskAiButton,
-                        onToggleHideComments = viewModel::setHideCommentsEnabled,
-                        onToggleDisableAutoplay = viewModel::setDisableAutoplay,
-                        onToggleDesktopSite = viewModel::setDesktopSite,
-                        onSetTextZoom = viewModel::setTextZoom,
-                        onSetToolbarPosition = viewModel::setToolbarPosition,
-                        onToggleToolbarButton = viewModel::toggleToolbarButton,
-                        onAddBlockedKeyword = viewModel::addBlockedKeyword,
-                        onRemoveBlockedKeyword = viewModel::removeBlockedKeyword,
-                        onSaveCustomCss = viewModel::saveCustomCss,
-                        onExportBackup = viewModel::exportBackupToUri,
-                        onImportBackup = viewModel::importBackupFromUri,
-                        onClearHistory = viewModel::clearHistory,
-                        onShowMessage = viewModel::postBanner,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 780.dp),
-                    )
-                }
+                ForgeHubPane(
+                    viewModel = viewModel,
+                    context = context,
+                    onRequestNotifications = { requestNotificationsIfNeeded() },
+                    currentActiveMediaUrl = ::currentActiveMediaUrl,
+                    onPlayLocalDownload = ::playLocalDownload,
+                )
             }
 
             // Subtle offline status pill when Offline Mode is enabled on Music tab
@@ -1488,7 +1316,7 @@ private fun TopRightAllOptionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Downloads & Apify API ($offlineReadyCount)") },
+                text = { Text("Downloads, Proxy & Apify ($offlineReadyCount)") },
                 leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
                 onClick = {
                     menuExpanded = false
@@ -1647,5 +1475,268 @@ private fun TopRightAllOptionsMenu(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun ForgeHubPane(
+    viewModel: StreamForgeViewModel,
+    context: android.content.Context,
+    onRequestNotifications: () -> Unit,
+    currentActiveMediaUrl: () -> String,
+    onPlayLocalDownload: (com.example.streamforge.model.DownloadItem) -> Unit,
+) {
+    val selectedHubTab by viewModel.selectedHubTab.collectAsStateWithLifecycle()
+    val pasteInput by viewModel.pasteInput.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val torrents by viewModel.torrents.collectAsStateWithLifecycle()
+    val serverPort by viewModel.torrentServerPort.collectAsStateWithLifecycle()
+    val serverRunning by viewModel.torrentServerRunning.collectAsStateWithLifecycle()
+    val plugins by viewModel.plugins.collectAsStateWithLifecycle()
+    val allExtensionsEnabled by viewModel.allExtensionsEnabled.collectAsStateWithLifecycle()
+    val lastHookLog by viewModel.lastHookLog.collectAsStateWithLifecycle()
+    val extensionTestResult by viewModel.extensionTestResult.collectAsStateWithLifecycle()
+    val apifyState by viewModel.apifyState.collectAsStateWithLifecycle()
+    val proxyState by viewModel.proxyState.collectAsStateWithLifecycle()
+    val batchQueryState by viewModel.batchQueryState.collectAsStateWithLifecycle()
+    val discoveredSiteMedia by viewModel.discoveredSiteMedia.collectAsStateWithLifecycle()
+    val isScanningSite by viewModel.isScanningSite.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val adBlockStats by viewModel.adBlockStats.collectAsStateWithLifecycle()
+    val customRules by viewModel.customRules.collectAsStateWithLifecycle()
+    val bundledHosts by viewModel.bundledHosts.collectAsStateWithLifecycle()
+    val adTestResult by viewModel.adTestResult.collectAsStateWithLifecycle()
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val authAccount by viewModel.authAccount.collectAsStateWithLifecycle()
+    val rssChannels by viewModel.rssChannels.collectAsStateWithLifecycle()
+    val customDownloadSites by viewModel.customDownloadSites.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .zIndex(3f),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        HubScreen(
+            selectedSubTab = selectedHubTab,
+            pasteInput = pasteInput,
+            curatedStreams = viewModel.curatedStreams,
+            history = history,
+            torrents = torrents,
+            torrentServerRunning = serverRunning,
+            torrentServerPort = serverPort,
+            plugins = plugins,
+            allExtensionsEnabled = allExtensionsEnabled,
+            lastHookLog = lastHookLog,
+            extensionTestResult = extensionTestResult,
+            apifyState = apifyState,
+            proxyState = proxyState,
+            batchQueryState = batchQueryState,
+            discoveredSiteMedia = discoveredSiteMedia,
+            isScanningSite = isScanningSite,
+            downloads = downloads,
+            adBlockStats = adBlockStats,
+            customRules = customRules,
+            bundledHosts = bundledHosts,
+            adTestResult = adTestResult,
+            accounts = accounts,
+            authAccount = authAccount,
+            rssChannelCount = rssChannels.size,
+            customDownloadSites = customDownloadSites,
+            preferences = prefs,
+            onCloseToVideo = { viewModel.selectTab(MainTab.VIDEO) },
+            onSelectSubTab = viewModel::selectHubSubTab,
+            onNavigateTab = viewModel::selectTab,
+            onPasteInputChange = viewModel::updatePasteInput,
+            onSubmitSmartInput = { input -> viewModel.submitSmartInput(input, context) },
+            onPlayCurated = { stream -> viewModel.playCuratedStream(stream, context) },
+            onDownloadCurated = { stream ->
+                onRequestNotifications()
+                viewModel.enqueueDownload(stream.url, stream.title)
+            },
+            onOpenHistory = { entry ->
+                when (entry.sourceType) {
+                    SourceType.YOUTUBE, SourceType.MAGNET -> viewModel.submitSmartInput(entry.url, context)
+                    else -> viewModel.launchPlayer(
+                        context,
+                        MediaLaunchRequest(
+                            url = entry.url,
+                            title = entry.title,
+                            subtitle = entry.subtitle,
+                            sourceLabel = entry.sourceType.name,
+                        ),
+                    )
+                }
+            },
+            onOpenAccountManager = viewModel::openAccountSheet,
+            onAddDownloadSite = viewModel::addCustomDownloadSite,
+            onRemoveDownloadSite = viewModel::removeCustomDownloadSite,
+            onOpenDownloadSite = { site -> viewModel.openCustomDownloadSite(site, currentActiveMediaUrl()) },
+            onAddMagnet = viewModel::addMagnet,
+            onImportTorrentFile = viewModel::importTorrentFile,
+            onStreamTorrent = { item ->
+                val streamUrl = item.localStreamUrl ?: return@HubScreen
+                viewModel.launchPlayer(
+                    context,
+                    MediaLaunchRequest(
+                        url = streamUrl,
+                        title = item.name,
+                        subtitle = "127.0.0.1:${serverPort ?: 8888}",
+                        sourceLabel = "Torrent",
+                        isLocalTorrent = true,
+                    ),
+                )
+            },
+            onPauseResumeTorrent = viewModel::pauseOrResumeTorrent,
+            onRemoveTorrent = viewModel::removeTorrent,
+            onLoadDemoWebSeed = {
+                val sintel = viewModel.curatedStreams.firstOrNull { it.isTorrentDemo }
+                if (sintel != null) viewModel.playCuratedStream(sintel, context)
+            },
+            onImportPlugin = viewModel::importSfPlugin,
+            onImportPluginUrl = viewModel::importExtensionFromUrl,
+            onInstallSamplePlugin = viewModel::installSamplePlugin,
+            onSetAllExtensionsEnabled = viewModel::setAllExtensionsEnabled,
+            onTogglePlugin = viewModel::togglePlugin,
+            onTogglePluginHook = viewModel::togglePluginHook,
+            onUpdatePluginDetails = viewModel::updatePluginDetails,
+            onAddPluginFilterRule = viewModel::addPluginFilterRule,
+            onRemovePluginFilterRule = viewModel::removePluginFilterRule,
+            onAddPluginRewriteRule = viewModel::addPluginRewriteRule,
+            onRemovePluginRewriteRule = viewModel::removePluginRewriteRule,
+            onUpdatePluginFromSource = viewModel::updatePluginFromSource,
+            onCleanBrokenExtensions = viewModel::cleanBrokenExtensions,
+            onClearAllExtensions = viewModel::clearAllExtensions,
+            onSyncExtensionsNow = viewModel::syncExtensionsNow,
+            onTestExtensionUrl = viewModel::testExtensionUrl,
+            onRemovePlugin = viewModel::removePlugin,
+            onSaveApifyConfig = viewModel::saveApifyConfig,
+            onToggleApifyEnabled = viewModel::toggleApifyEnabled,
+            onToggleApifyAutoFallback = viewModel::toggleApifyAutoFallback,
+            onRefreshApifyUsage = { viewModel.refreshApifyUsage(silent = false) },
+            onClearApifyToken = viewModel::clearApifyToken,
+            onSelectProxyProfile = viewModel::selectProxyServer,
+            onSaveProxyProfile = viewModel::saveProxyServer,
+            onDeleteProxyProfile = viewModel::deleteProxyServer,
+            onTestProxyConnection = viewModel::testProxyConnection,
+            onScanWebsiteForMedia = { url ->
+                onRequestNotifications()
+                viewModel.scanAndDownloadAnyUrl(url)
+            },
+            onDownloadDiscoveredMedia = { media ->
+                onRequestNotifications()
+                viewModel.downloadDiscoveredMedia(media)
+            },
+            onDownloadAllDiscovered = {
+                onRequestNotifications()
+                viewModel.downloadAllDiscoveredProgressive()
+            },
+            onPlayDiscoveredMedia = { media ->
+                viewModel.launchPlayer(
+                    context,
+                    MediaLaunchRequest(
+                        url = media.url,
+                        title = media.title,
+                        subtitle = media.formatLabel,
+                        sourceLabel = if (media.isHls) "HLS" else "Web",
+                    ),
+                )
+            },
+            onClearDiscoveredMedia = viewModel::clearDiscoveredMedia,
+            onResolveBatchQuery = viewModel::resolveBatchInput,
+            onAutoDownloadBatchQuery = { q ->
+                onRequestNotifications()
+                viewModel.autoDownloadBatchFromQuery(q)
+            },
+            onChangeFileNameTemplate = viewModel::setFileNameTemplate,
+            onToggleAutoSubtitles = viewModel::setAutoDownloadSubtitles,
+            onDownloadBatchSelection = { videos, quality, saveCaptions ->
+                onRequestNotifications()
+                viewModel.downloadBatchSelection(videos, quality, saveCaptions)
+            },
+            onDismissBatchDialog = viewModel::dismissBatchDialog,
+            onEnqueueDownload = { url ->
+                onRequestNotifications()
+                viewModel.enqueueDownload(url)
+            },
+            onEnqueueBulkDownloads = { rawText ->
+                onRequestNotifications()
+                viewModel.enqueueBulkDownloads(rawText)
+            },
+            onPauseDownload = viewModel::pauseDownload,
+            onResumeDownload = viewModel::resumeDownload,
+            onRemoveDownload = viewModel::removeDownload,
+            onPlayDownload = onPlayLocalDownload,
+            onExtractAudio = viewModel::extractAudioFromDownload,
+            onToggleAdBlock = viewModel::setAdBlockEnabled,
+            onToggleHtmlStrip = viewModel::setHtmlStripEnabled,
+            onAddCustomRule = viewModel::addCustomBlockRule,
+            onRemoveCustomRule = viewModel::removeCustomBlockRule,
+            onTestAdBlockUrl = viewModel::testAdBlockUrl,
+            onClearAdLogs = viewModel::clearAdBlockLogs,
+            onToggleDarkTheme = viewModel::setDarkTheme,
+            onToggleSponsorSkip = viewModel::setSponsorSkip,
+            onTogglePip = viewModel::setPipEnabled,
+            onSetPipSeekSeconds = viewModel::setPipSeekSeconds,
+            onToggleOfflineMode = viewModel::setOfflineModeEnabled,
+            onToggleAutoOfflineDownload = viewModel::setAutoOfflineDownloadEnabled,
+            onToggleAutoDownloadWifiOnly = viewModel::setAutoDownloadWifiOnly,
+            onToggleAutoDownloadVideos = viewModel::setAutoDownloadVideos,
+            onToggleAutoDownloadShorts = viewModel::setAutoDownloadShorts,
+            onSyncSmartDownloads = {
+                onRequestNotifications()
+                viewModel.syncSmartDownloadsNow()
+            },
+            onOpenOfflineVideos = {
+                OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_VIDEOS)
+            },
+            onOpenOfflineShorts = {
+                OfflinePlayerActivity.launch(context, startMode = OfflinePlayerActivity.MODE_SHORTS)
+            },
+            onSetAutoDownloadQuality = viewModel::setAutoDownloadQuality,
+            onSetAutoDownloadStorageMode = viewModel::setAutoDownloadStorageMode,
+            onSetSmartStorageLimitMb = viewModel::setSmartStorageLimitMb,
+            onPickCustomDownloadFolder = { uri -> viewModel.setCustomDownloadFolder(context, uri) },
+            onRevokeCustomDownloadFolder = { viewModel.revokeCustomDownloadFolder(context) },
+            hasCustomFolderPermission = remember(prefs.customDownloadFolderUri) {
+                viewModel.hasCustomFolderPermission(context)
+            },
+            deviceFreeBytes = remember(downloads) { viewModel.getDeviceFreeStorageBytes(context) },
+            deviceTotalBytes = remember(downloads) { viewModel.getDeviceTotalStorageBytes(context) },
+            onExportDownloadToDevice = { item -> viewModel.exportDownloadToDeviceDownloads(context, item) },
+            onClearAutoSavedDownloads = viewModel::clearAutoSavedOfflineFiles,
+            onClearAllDownloads = viewModel::clearAllOfflineFiles,
+            onSetFocusMode = viewModel::setFocusMode,
+            onSelectCategory = viewModel::selectCategory,
+            onSetPreferredMaxQuality = viewModel::setPreferredMaxQuality,
+            onToggleBackgroundPlay = viewModel::setBackgroundPlayEnabled,
+            onToggleUseExternalPlayer = viewModel::setUseExternalPlayer,
+            onToggleBlockShorts = viewModel::setBlockShortsEnabled,
+            onToggleHideShortsNavbar = viewModel::setHideShortsNavbar,
+            onToggleHideHomeFeed = viewModel::setHideHomeFeed,
+            onToggleHideRelated = viewModel::setHideRelatedVideos,
+            onToggleHideEndScreens = viewModel::setHideEndScreens,
+            onToggleHideMixPlaylist = viewModel::setHideMixPlaylist,
+            onToggleHideCommunityPosts = viewModel::setHideCommunityPosts,
+            onToggleHideAskAi = viewModel::setHideAskAiButton,
+            onToggleHideComments = viewModel::setHideCommentsEnabled,
+            onToggleDisableAutoplay = viewModel::setDisableAutoplay,
+            onToggleDesktopSite = viewModel::setDesktopSite,
+            onSetTextZoom = viewModel::setTextZoom,
+            onSetToolbarPosition = viewModel::setToolbarPosition,
+            onToggleToolbarButton = viewModel::toggleToolbarButton,
+            onAddBlockedKeyword = viewModel::addBlockedKeyword,
+            onRemoveBlockedKeyword = viewModel::removeBlockedKeyword,
+            onSaveCustomCss = viewModel::saveCustomCss,
+            onExportBackup = viewModel::exportBackupToUri,
+            onImportBackup = viewModel::importBackupFromUri,
+            onClearHistory = viewModel::clearHistory,
+            onShowMessage = viewModel::postBanner,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 780.dp),
+        )
     }
 }

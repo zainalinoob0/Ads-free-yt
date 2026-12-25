@@ -27,12 +27,20 @@ import com.example.streamforge.model.UiResult
 import com.example.streamforge.model.VideoFormat
 import com.example.streamforge.model.VideoInfo
 import com.example.streamforge.model.VideoQualityCap
+import com.example.streamforge.model.DownloadQuality
+import com.example.streamforge.net.DiscoveredMediaLink
+import com.example.streamforge.net.InnerTube
+import com.example.streamforge.net.ProxyProtocol
+import com.example.streamforge.net.ProxyUiState
 import com.example.streamforge.net.SourceDetector
+import com.example.streamforge.net.UniversalMediaExtractor
 import com.example.streamforge.player.ExternalPlayerLauncher
 import com.example.streamforge.player.PlayerActivity
 import com.example.streamforge.ui.screens.ApifyUiState
+import com.example.streamforge.ui.screens.BatchQueryUiState
 import com.example.streamforge.ui.screens.WebCommandEvent
 import com.example.streamforge.ui.screens.WebCommandType
+import com.example.streamforge.util.FileNameTemplate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +97,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val googleAuth = app.googleAuth
     private val prefsStore = app.preferencesStore
     private val apifyClient = app.apifyClient
+    private val proxyManager = app.proxyConfigManager
+    private val universalExtractor = app.universalMediaExtractor
     private val apifyRunSemaphore = Semaphore(1)
 
     private val _apifyState = MutableStateFlow(
@@ -101,6 +111,23 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         ),
     )
     val apifyState: StateFlow<ApifyUiState> = _apifyState.asStateFlow()
+
+    private val _proxyState = MutableStateFlow(
+        ProxyUiState(
+            profiles = proxyManager.getProfiles(),
+            activeProfileId = proxyManager.getActiveProfileId(),
+        ),
+    )
+    val proxyState: StateFlow<ProxyUiState> = _proxyState.asStateFlow()
+
+    private val _discoveredSiteMedia = MutableStateFlow<List<DiscoveredMediaLink>>(emptyList())
+    val discoveredSiteMedia: StateFlow<List<DiscoveredMediaLink>> = _discoveredSiteMedia.asStateFlow()
+
+    private val _isScanningSite = MutableStateFlow(false)
+    val isScanningSite: StateFlow<Boolean> = _isScanningSite.asStateFlow()
+
+    private val _batchQueryState = MutableStateFlow(BatchQueryUiState())
+    val batchQueryState: StateFlow<BatchQueryUiState> = _batchQueryState.asStateFlow()
 
     val adBlockStats: StateFlow<AdBlockStats> = adBlock.stats
     val customRules: StateFlow<List<String>> = adBlock.customRules
@@ -779,6 +806,23 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             )
             return
         }
+        val trimmedUrl = url.trim()
+        if (InnerTube.isPlaylistOrChannelUrl(trimmedUrl) && title == null) {
+            resolveBatchInput(trimmedUrl)
+            return
+        }
+        val detectedUrl = SourceDetector.detect(trimmedUrl)
+        val isGeneralWebpage = detectedUrl.type == SourceType.DIRECT_HTTP &&
+            !UniversalMediaExtractor.isDirectMediaUrl(trimmedUrl) &&
+            !UniversalMediaExtractor.isHlsOrDashUrl(trimmedUrl) &&
+            !trimmedUrl.contains("googlevideo.com/", ignoreCase = true) &&
+            userAgent == null &&
+            audioUrl == null &&
+            title == null
+        if (isGeneralWebpage) {
+            scanAndDownloadAnyUrl(trimmedUrl)
+            return
+        }
         val item = downloadManager.enqueue(
             rawUrl = url,
             title = title,
@@ -1001,10 +1045,23 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         var invalid = 0
         var queued = 0
 
+        var scannedPages = 0
         for (candidate in tokens) {
             val key = candidate.lowercase()
             if (!seen.add(key)) {
                 duplicates += 1
+                continue
+            }
+            val detected = SourceDetector.detect(candidate)
+            val isGeneralPage = detected.type == SourceType.YOUTUBE || (
+                detected.type == SourceType.DIRECT_HTTP &&
+                    !UniversalMediaExtractor.isDirectMediaUrl(candidate) &&
+                    !UniversalMediaExtractor.isHlsOrDashUrl(candidate) &&
+                    !candidate.contains("googlevideo.com/", ignoreCase = true)
+                )
+            if (isGeneralPage) {
+                scannedPages += 1
+                scanAndDownloadAnyUrl(candidate)
                 continue
             }
             val item = downloadManager.enqueue(
@@ -1026,11 +1083,512 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             if (invalid > 0) add("$invalid invalid")
         }
         _statusBanner.value = when {
+            queued == 0 && scannedPages > 0 -> "Scanning $scannedPages link${if (scannedPages == 1) "" else "s"} for videos…"
             queued == 0 -> "No valid http(s)://, magnet:, or plugin:// links found"
+            scannedPages > 0 -> "Queued $queued direct download${if (queued == 1) "" else "s"} & scanning $scannedPages page${if (scannedPages == 1) "" else "s"}"
             extras.isEmpty() -> "Queued $queued download${if (queued == 1) "" else "s"}"
             else -> "Queued $queued download${if (queued == 1) "" else "s"} (${extras.joinToString(", ")} skipped)"
         }
     }
+
+    // region Proxy Server Locations
+    fun saveProxyServer(
+        existingId: String?,
+        label: String,
+        location: String,
+        protocol: ProxyProtocol,
+        host: String,
+        port: String,
+        username: String,
+        password: String?,
+    ) {
+        proxyManager.addOrUpdateProfile(
+            existingId = existingId,
+            rawLabel = label,
+            rawLocation = location,
+            protocol = protocol,
+            rawHost = host,
+            rawPort = port,
+            rawUsername = username,
+            rawPassword = password,
+            activateImmediately = true,
+        ).onSuccess { profile ->
+            _proxyState.value = _proxyState.value.copy(
+                profiles = proxyManager.getProfiles(),
+                activeProfileId = proxyManager.getActiveProfileId(),
+                lastTestResult = null,
+                statusMessage = "Active server: ${profile.location} • ${profile.label}",
+                errorMessage = null,
+            )
+            _statusBanner.value = "Proxy active: ${profile.location} (${profile.protocol.label})"
+            testProxyConnection(profile.id)
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Invalid proxy server settings"
+            _proxyState.value = _proxyState.value.copy(errorMessage = msg, statusMessage = null)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun selectProxyServer(profileId: String?) {
+        if (!proxyManager.selectActiveProfile(profileId)) return
+        val active = proxyManager.getActiveProfile()
+        _proxyState.value = _proxyState.value.copy(
+            profiles = proxyManager.getProfiles(),
+            activeProfileId = proxyManager.getActiveProfileId(),
+            lastTestResult = null,
+            errorMessage = null,
+            statusMessage = if (active != null) {
+                "Switched to ${active.location} • ${active.label}"
+            } else {
+                "Switched to direct connection"
+            },
+        )
+        _statusBanner.value = if (active != null) {
+            "Proxy switched to ${active.location} (${active.label})"
+        } else {
+            "Proxy turned off — using direct connection"
+        }
+    }
+
+    fun deleteProxyServer(profileId: String) {
+        proxyManager.deleteProfile(profileId)
+        _proxyState.value = _proxyState.value.copy(
+            profiles = proxyManager.getProfiles(),
+            activeProfileId = proxyManager.getActiveProfileId(),
+            lastTestResult = null,
+            errorMessage = null,
+            statusMessage = "Proxy server removed",
+        )
+        _statusBanner.value = "Proxy server removed"
+    }
+
+    fun testProxyConnection(profileId: String? = proxyManager.getActiveProfileId()) {
+        viewModelScope.launch {
+            _proxyState.value = _proxyState.value.copy(
+                isTesting = true,
+                errorMessage = null,
+                statusMessage = "Testing route…",
+            )
+            val result = proxyManager.testConnection(profileId)
+            _proxyState.value = _proxyState.value.copy(
+                isTesting = false,
+                lastTestResult = result,
+                statusMessage = if (result.ok) "Connected via ${result.locationText}" else null,
+                errorMessage = if (!result.ok) result.error else null,
+            )
+            _statusBanner.value = if (result.ok) {
+                "Route OK • ${result.locationText} • IP ${result.exitIp} (${result.latencyMs} ms)"
+            } else {
+                "Proxy test failed: ${result.error}"
+            }
+        }
+    }
+    // endregion
+
+    // region Universal Website Video Extractor
+    fun scanAndDownloadAnyUrl(rawUrl: String) {
+        val cleaned = rawUrl.trim()
+        if (cleaned.isEmpty()) return
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val detected = SourceDetector.detect(cleaned)
+        when (detected.type) {
+            SourceType.MAGNET, SourceType.PLUGIN_SCHEME, SourceType.TORRENT_FILE -> {
+                val item = downloadManager.enqueue(rawUrl = cleaned, safTreeUri = effectiveSaf, sourceUrl = cleaned)
+                _statusBanner.value = if (item != null) "Download queued: ${item.title}" else "Could not queue link"
+                return
+            }
+            SourceType.YOUTUBE -> {
+                if (apifyClient.isEnabled() && apifyClient.hasToken()) {
+                    downloadWithApify(
+                        rawUrl = cleaned,
+                        isShort = cleaned.contains("/shorts/", ignoreCase = true),
+                        isAudioOnly = prefs.autoDownloadQuality.audioOnly,
+                        safTreeUri = effectiveSaf,
+                    )
+                } else {
+                    autoDownloadSingle(rawUrl = cleaned, announce = true, ignorePrefGate = true)
+                }
+                return
+            }
+            SourceType.UNKNOWN -> {
+                _statusBanner.value = "Enter a valid http(s)://, magnet:, or plugin:// link"
+                return
+            }
+            SourceType.DIRECT_HTTP -> {
+                if (UniversalMediaExtractor.isDirectMediaUrl(cleaned)) {
+                    val item = downloadManager.enqueue(rawUrl = cleaned, safTreeUri = effectiveSaf, sourceUrl = cleaned)
+                    _statusBanner.value = if (item != null) "Download queued: ${item.title}" else "Could not queue link"
+                    return
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            _isScanningSite.value = true
+            _statusBanner.value = "Scanning website for videos & audio…"
+            universalExtractor.extractFromUrl(cleaned)
+                .onSuccess { items ->
+                    _isScanningSite.value = false
+                    if (items.isEmpty()) {
+                        if (apifyClient.isEnabled() && apifyClient.hasToken()) {
+                            _statusBanner.value = "No direct media found — trying Apify API…"
+                            downloadWithApify(cleaned, isShort = false, isAudioOnly = prefs.autoDownloadQuality.audioOnly, safTreeUri = effectiveSaf)
+                        } else {
+                            _discoveredSiteMedia.value = emptyList()
+                            _statusBanner.value = "No direct video/audio found on that page. Try switching proxy location or adding Apify API."
+                        }
+                        return@onSuccess
+                    }
+                    _discoveredSiteMedia.value = items
+                    val progressive = items.filterNot { it.isHls }
+                    var queued = 0
+                    progressive.forEach { media ->
+                        val enq = downloadManager.enqueue(
+                            rawUrl = media.url,
+                            title = media.title,
+                            safTreeUri = effectiveSaf,
+                            isShort = false,
+                            isAutoSaved = false,
+                            qualityLabel = media.formatLabel,
+                            sourceUrl = cleaned,
+                        )
+                        if (enq != null) queued += 1
+                    }
+                    val hlsCount = items.count { it.isHls }
+                    _statusBanner.value = when {
+                        queued > 0 && hlsCount > 0 ->
+                            "Started $queued download${if (queued == 1) "" else "s"} + found $hlsCount stream${if (hlsCount == 1) "" else "s"} ready to play"
+                        queued > 0 ->
+                            "Found ${items.size} media link${if (items.size == 1) "" else "s"} — started $queued download${if (queued == 1) "" else "s"}"
+                        hlsCount > 0 ->
+                            "Found $hlsCount HLS/DASH stream${if (hlsCount == 1) "" else "s"} — tap Play below"
+                        else -> "Found ${items.size} media link${if (items.size == 1) "" else "s"}"
+                    }
+                }
+                .onFailure { err ->
+                    _isScanningSite.value = false
+                    _statusBanner.value = err.localizedMessage ?: "Failed to scan website"
+                }
+        }
+    }
+
+    fun downloadDiscoveredMedia(media: DiscoveredMediaLink) {
+        if (media.isHls) {
+            _statusBanner.value = "HLS/DASH streams are ready to play directly — tap Play"
+            return
+        }
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val item = downloadManager.enqueue(
+            rawUrl = media.url,
+            title = media.title,
+            safTreeUri = effectiveSaf,
+            isShort = false,
+            isAutoSaved = false,
+            qualityLabel = media.formatLabel,
+            sourceUrl = media.url,
+        )
+        _statusBanner.value = if (item != null) "Download queued: ${item.title}" else "Could not queue media"
+    }
+
+    fun downloadAllDiscoveredProgressive() {
+        val progressive = _discoveredSiteMedia.value.filterNot { it.isHls }
+        if (progressive.isEmpty()) {
+            _statusBanner.value = "No downloadable direct files in list — tap Play on HLS/DASH streams"
+            return
+        }
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        var queued = 0
+        progressive.forEach { media ->
+            val enq = downloadManager.enqueue(
+                rawUrl = media.url,
+                title = media.title,
+                safTreeUri = effectiveSaf,
+                isShort = false,
+                isAutoSaved = false,
+                qualityLabel = media.formatLabel,
+                sourceUrl = media.url,
+            )
+            if (enq != null) queued += 1
+        }
+        _statusBanner.value = "Queued $queued download${if (queued == 1) "" else "s"} from discovered site media"
+    }
+
+    fun clearDiscoveredMedia() {
+        _discoveredSiteMedia.value = emptyList()
+    }
+    // endregion
+
+    // region Playlist / Channel / Batch Downloader (YoutubeDownloader-style)
+    fun setFileNameTemplate(template: String) {
+        viewModelScope.launch {
+            prefsStore.setFileNameTemplate(template)
+        }
+    }
+
+    fun setAutoDownloadSubtitles(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAutoDownloadSubtitles(enabled)
+        }
+    }
+
+    fun resolveBatchInput(rawInput: String) {
+        val cleaned = rawInput.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            _batchQueryState.value = BatchQueryUiState(isLoading = true)
+            innerTube.resolveBatchInput(cleaned)
+                .onSuccess { result ->
+                    if (result.items.isEmpty()) {
+                        _batchQueryState.value = BatchQueryUiState(
+                            isLoading = false,
+                            errorMessage = "No videos found for that link or search query",
+                        )
+                        _statusBanner.value = "No videos found — try a different URL or query"
+                    } else {
+                        _batchQueryState.value = BatchQueryUiState(
+                            isLoading = false,
+                            sourceTitle = result.sourceTitle,
+                            sourceKind = result.sourceKind,
+                            items = result.items,
+                            showDialog = true,
+                        )
+                        _statusBanner.value = "Found ${result.items.size} video${if (result.items.size == 1) "" else "s"} — select items to download"
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to resolve playlist, channel, or query"
+                    _batchQueryState.value = BatchQueryUiState(isLoading = false, errorMessage = msg)
+                    _statusBanner.value = msg
+                }
+        }
+    }
+
+    fun dismissBatchDialog() {
+        _batchQueryState.value = _batchQueryState.value.copy(showDialog = false)
+    }
+
+    fun downloadBatchSelection(
+        videos: List<VideoInfo>,
+        quality: DownloadQuality,
+        saveCaptions: Boolean,
+    ) {
+        if (videos.isEmpty()) return
+        _batchQueryState.value = _batchQueryState.value.copy(showDialog = false)
+        val prefs = preferences.value
+        val template = prefs.fileNameTemplate
+        val total = videos.size
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+
+        _statusBanner.value = "Starting batch download for $total video${if (total == 1) "" else "s"}…"
+        val queuedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val captionsSaved = java.util.concurrent.atomic.AtomicInteger(0)
+        val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        videos.forEachIndexed { idx, summary ->
+            val position = idx + 1
+            viewModelScope.launch {
+                autoResolveSemaphore.withPermit {
+                    val info = innerTube.player(summary.videoId, includeSponsors = false).getOrNull()
+                    if (info != null) {
+                        val isAudioOnly = quality.audioOnly
+                        val cap = quality.maxHeight
+                        val chosen: VideoFormat?
+                        val companionAudio: VideoFormat?
+                        val muxedFallback = pickBestMuxedFallback(info)
+                        if (isAudioOnly) {
+                            chosen = info.formats
+                                .filter { it.hasAudio && !it.hasVideo }
+                                .maxByOrNull { it.bitrate }
+                                ?: info.formats.filter { it.hasAudio }.maxByOrNull { it.bitrate }
+                            companionAudio = null
+                        } else {
+                            val bestMuxed = info.formats
+                                .filter { it.hasVideo && it.hasAudio }
+                                .sortedWith(
+                                    compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                        .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                        .thenByDescending { it.bitrate },
+                                )
+                                .firstOrNull()
+                            val bestAdaptive = info.formats
+                                .filter { it.hasVideo && !it.hasAudio }
+                                .sortedWith(
+                                    compareByDescending<VideoFormat> { parseFormatHeight(it.qualityLabel) <= cap || cap == 0 }
+                                        .thenByDescending { parseFormatHeight(it.qualityLabel) }
+                                        .thenByDescending { it.bitrate },
+                                )
+                                .firstNotNullOfOrNull { v ->
+                                    val a = pickCompanionAudio(info, v) ?: return@firstNotNullOfOrNull null
+                                    v to a
+                                }
+                            val adaptiveH = bestAdaptive?.first?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+                            val muxedH = bestMuxed?.let { parseFormatHeight(it.qualityLabel) } ?: 0
+                            if (bestAdaptive != null && (bestMuxed == null || adaptiveH > muxedH)) {
+                                chosen = bestAdaptive.first
+                                companionAudio = bestAdaptive.second
+                            } else {
+                                chosen = bestMuxed
+                                companionAudio = null
+                            }
+                        }
+
+                        if (chosen != null) {
+                            val ext = when {
+                                isAudioOnly || (chosen.hasAudio && !chosen.hasVideo) ->
+                                    if (chosen.mimeType.contains("webm", true)) "webm" else "m4a"
+                                chosen.mimeType.contains("webm", true) -> "webm"
+                                else -> "mp4"
+                            }
+                            val fileName = FileNameTemplate.format(
+                                template = template,
+                                title = info.title,
+                                author = info.channelName,
+                                videoId = info.videoId,
+                                index = position,
+                                totalCount = total,
+                                quality = if (isAudioOnly) "Audio" else chosen.qualityLabel,
+                                extension = ext,
+                            )
+                            val enqueued = downloadManager.enqueue(
+                                rawUrl = chosen.url,
+                                title = fileName,
+                                safTreeUri = effectiveSaf,
+                                isShort = info.watchUrl.contains("/shorts/", ignoreCase = true),
+                                isAutoSaved = false,
+                                qualityLabel = if (isAudioOnly) "Audio" else chosen.qualityLabel,
+                                sourceUrl = info.watchUrl,
+                                userAgent = chosen.clientUserAgent,
+                                audioUrl = companionAudio?.url,
+                                audioUserAgent = companionAudio?.clientUserAgent,
+                                fallbackMuxedUrl = muxedFallback?.url,
+                                thumbnailUrl = info.thumbnailUrl,
+                                channelName = info.channelName,
+                                durationSeconds = info.durationSeconds,
+                                durationText = info.durationText,
+                            )
+                            if (enqueued != null) queuedCount.incrementAndGet() else failedCount.incrementAndGet()
+
+                            if (saveCaptions && info.captions.isNotEmpty()) {
+                                if (saveCaptionsIfEnabled(info, position, total, template)) {
+                                    captionsSaved.incrementAndGet()
+                                }
+                            }
+                        } else if (apifyClient.isAutoFallbackEnabled() && apifyClient.hasToken()) {
+                            downloadWithApify(
+                                rawUrl = summary.watchUrl,
+                                isShort = summary.watchUrl.contains("/shorts/", true),
+                                isAudioOnly = isAudioOnly,
+                                safTreeUri = effectiveSaf,
+                            )
+                            queuedCount.incrementAndGet()
+                        } else {
+                            failedCount.incrementAndGet()
+                        }
+                    } else if (apifyClient.isAutoFallbackEnabled() && apifyClient.hasToken()) {
+                        downloadWithApify(
+                            rawUrl = summary.watchUrl,
+                            isShort = summary.watchUrl.contains("/shorts/", true),
+                            isAudioOnly = quality.audioOnly,
+                            safTreeUri = effectiveSaf,
+                        )
+                        queuedCount.incrementAndGet()
+                    } else {
+                        failedCount.incrementAndGet()
+                    }
+
+                    val finished = doneCount.incrementAndGet()
+                    if (finished == total) {
+                        val q = queuedCount.get()
+                        val c = captionsSaved.get()
+                        val f = failedCount.get()
+                        val parts = buildList {
+                            add("Queued $q/$total")
+                            if (c > 0) add("$c .srt saved")
+                            if (f > 0) add("$f unavailable")
+                        }
+                        _statusBanner.value = parts.joinToString(" • ")
+                    }
+                }
+            }
+        }
+    }
+
+    fun autoDownloadBatchFromQuery(rawInput: String) {
+        val cleaned = rawInput.trim()
+        if (cleaned.isEmpty()) return
+        val prefs = preferences.value
+        if (!isNetworkAllowedForAutoDownload()) {
+            _statusBanner.value = "Connect to Wi-Fi or turn off 'Wi-Fi only' to auto-download"
+            return
+        }
+        viewModelScope.launch {
+            _batchQueryState.value = BatchQueryUiState(isLoading = true)
+            _statusBanner.value = "Resolving playlist, channel, or query for auto-download…"
+            innerTube.resolveBatchInput(cleaned)
+                .onSuccess { result ->
+                    _batchQueryState.value = BatchQueryUiState(isLoading = false)
+                    if (result.items.isEmpty()) {
+                        _statusBanner.value = "No videos found for auto-download"
+                        return@onSuccess
+                    }
+                    if (!prefs.autoOfflineDownloadEnabled) {
+                        prefsStore.setAutoOfflineDownload(true)
+                    }
+                    storageCapNotified = false
+                    wifiPausedNotified = false
+                    pendingManualSyncFeedback = true
+                    forceManualDownloadScan = true
+                    _statusBanner.value = "Auto-downloading ${result.items.size} video${if (result.items.size == 1) "" else "s"} from ${result.sourceTitle}"
+                    autoDownloadRecommended(result.items.map { it.watchUrl })
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to resolve link for auto-download"
+                    _batchQueryState.value = BatchQueryUiState(isLoading = false, errorMessage = msg)
+                    _statusBanner.value = msg
+                }
+        }
+    }
+
+    private suspend fun saveCaptionsIfEnabled(
+        info: VideoInfo,
+        index: Int,
+        totalCount: Int,
+        template: String,
+    ): Boolean {
+        if (info.captions.isEmpty()) return false
+        val track = info.captions.firstOrNull { it.languageCode.startsWith("en") && !it.isAutoGenerated }
+            ?: info.captions.firstOrNull { it.languageCode.startsWith("en") }
+            ?: info.captions.first()
+        val srt = innerTube.fetchSubtitlesAsSrt(track).getOrNull() ?: return false
+        val subName = FileNameTemplate.format(
+            template = template,
+            title = info.title,
+            author = info.channelName,
+            videoId = info.videoId,
+            index = index,
+            totalCount = totalCount,
+            quality = track.languageCode,
+            extension = "srt",
+        )
+        val subDir = java.io.File(downloadManager.getDownloadsDirectory(), "Subtitles").apply { mkdirs() }
+        return runCatching {
+            java.io.File(subDir, subName).writeText(srt, Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
+    }
+    // endregion
 
     fun enqueueVideoFormatDownload(
         info: VideoInfo,
@@ -1272,13 +1830,28 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         var storageFull = 0
         var dispatched = 0
 
-        for (rawUrl in cleanUrls) {
+        for ((idx, rawUrl) in cleanUrls.withIndex()) {
+            if (UniversalMediaExtractor.isDirectMediaUrl(rawUrl)) {
+                val enq = downloadManager.enqueue(
+                    rawUrl = rawUrl,
+                    isAutoSaved = !forceScan,
+                    qualityLabel = UniversalMediaExtractor.extensionOf(rawUrl).uppercase(),
+                    sourceUrl = rawUrl,
+                )
+                if (enq != null) {
+                    val vTotal = videoEnqueued.incrementAndGet()
+                    _statusBanner.value = "Downloading $vTotal video${if (vTotal == 1) "" else "s"} from page"
+                }
+                continue
+            }
             val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
             pendingCount.incrementAndGet()
             val result = autoDownloadSingle(
                 rawUrl = rawUrl,
                 announce = false,
                 ignorePrefGate = forceScan,
+                batchIndex = idx + 1,
+                batchTotal = detectedTotal,
                 onFinished = { outcome ->
                     val checkedNow = checkedCount.incrementAndGet()
                     when (outcome) {
@@ -1391,6 +1964,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         rawUrl: String,
         announce: Boolean,
         ignorePrefGate: Boolean = false,
+        batchIndex: Int = 1,
+        batchTotal: Int = 1,
         onFinished: ((AutoFinishOutcome) -> Unit)? = null,
     ): AutoEnqueueResult {
         val prefs = preferences.value
@@ -1513,20 +2088,28 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
                     if (chosenVideo != null) {
                         val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
-                        val prefix = if (isShort) "Short" else "Video"
-                        val safeStem = info.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
                         val ext = when {
                             isAudioMode || (chosenVideo.hasAudio && !chosenVideo.hasVideo) ->
                                 if (chosenVideo.mimeType.contains("webm", true)) "webm" else "m4a"
                             chosenVideo.mimeType.contains("webm", true) -> "webm"
                             else -> "mp4"
                         }
+                        val formattedTitle = FileNameTemplate.format(
+                            template = prefs.fileNameTemplate,
+                            title = info.title,
+                            author = info.channelName,
+                            videoId = vid,
+                            index = batchIndex,
+                            totalCount = batchTotal,
+                            quality = if (isAudioMode) "Audio" else chosenVideo.qualityLabel,
+                            extension = ext,
+                        )
                         val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
                             prefs.customDownloadFolderUri?.let { Uri.parse(it) }
                         } else null
                         val enqueued = downloadManager.enqueue(
                             rawUrl = chosenVideo.url,
-                            title = "${prefix}_${safeStem}_${vid}.$ext",
+                            title = formattedTitle,
                             safTreeUri = safUri,
                             isShort = isShort,
                             isAutoSaved = true,
@@ -1542,6 +2125,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             durationText = info.durationText,
                         )
                         if (enqueued != null) {
+                            if (prefs.autoDownloadSubtitles) {
+                                saveCaptionsIfEnabled(info, batchIndex, batchTotal, prefs.fileNameTemplate)
+                            }
                             if (announce) {
                                 _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
                             }
@@ -1561,13 +2147,20 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                                 apifyClient.resolveVideoViaTask(rawUrl, preferAudioOnly = isAudioMode)
                             }
                             val queued = apifyRes.getOrNull()?.let { media ->
-                                val prefix = if (isShort) "Short" else "Video"
-                                val stem = media.title.ifBlank { info.title }
-                                    .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
                                 val ext = if (media.isAudioOnly) "m4a" else "mp4"
+                                val formattedTitle = FileNameTemplate.format(
+                                    template = prefs.fileNameTemplate,
+                                    title = media.title.ifBlank { info.title },
+                                    author = info.channelName,
+                                    videoId = vid,
+                                    index = batchIndex,
+                                    totalCount = batchTotal,
+                                    quality = media.qualityLabel.ifBlank { if (media.isAudioOnly) "Audio" else "Apify" },
+                                    extension = ext,
+                                )
                                 downloadManager.enqueue(
                                     rawUrl = media.mediaUrl,
-                                    title = "${prefix}_${stem}_${vid}.$ext",
+                                    title = formattedTitle,
                                     safTreeUri = safUri,
                                     isShort = isShort,
                                     isAutoSaved = true,
@@ -1579,6 +2172,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                                 )
                             }
                             if (queued != null) {
+                                if (prefs.autoDownloadSubtitles) {
+                                    saveCaptionsIfEnabled(info, batchIndex, batchTotal, prefs.fileNameTemplate)
+                                }
                                 refreshApifyUsage(silent = true)
                                 onFinished?.invoke(AutoFinishOutcome.QUEUED)
                             } else {
@@ -1606,12 +2202,20 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             apifyClient.resolveVideoViaTask(rawUrl, preferAudioOnly = isAudioMode)
                         }
                         val queued = apifyRes.getOrNull()?.let { media ->
-                            val prefix = if (isShort) "Short" else "Video"
-                            val stem = media.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
                             val ext = if (media.isAudioOnly) "m4a" else "mp4"
+                            val formattedTitle = FileNameTemplate.format(
+                                template = prefs.fileNameTemplate,
+                                title = media.title.ifBlank { vid },
+                                author = "",
+                                videoId = vid,
+                                index = batchIndex,
+                                totalCount = batchTotal,
+                                quality = media.qualityLabel.ifBlank { if (media.isAudioOnly) "Audio" else "Apify" },
+                                extension = ext,
+                            )
                             downloadManager.enqueue(
                                 rawUrl = media.mediaUrl,
-                                title = "${prefix}_${stem}_${vid}.$ext",
+                                title = formattedTitle,
                                 safTreeUri = safUri,
                                 isShort = isShort,
                                 isAutoSaved = true,
@@ -2032,6 +2636,11 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         autoQueuedVideoIds.clear()
         autoOversizedVideoIds.clear()
         autoUnavailableVideoIds.clear()
+        val activeUrl = _youtubeWebUrl.value
+        if (InnerTube.isPlaylistOrChannelUrl(activeUrl)) {
+            autoDownloadBatchFromQuery(activeUrl)
+            return
+        }
         pendingManualSyncFeedback = true
         forceManualDownloadScan = true
         val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(

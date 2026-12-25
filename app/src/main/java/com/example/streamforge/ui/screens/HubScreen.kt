@@ -3,6 +3,7 @@ package com.example.streamforge.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,7 +39,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -97,7 +101,11 @@ import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
 import com.example.streamforge.model.TorrentItem
+import com.example.streamforge.model.VideoInfo
 import com.example.streamforge.model.VideoQualityCap
+import com.example.streamforge.net.DiscoveredMediaLink
+import com.example.streamforge.net.ProxyProtocol
+import com.example.streamforge.net.ProxyUiState
 import com.example.streamforge.ui.HubSubTab
 import com.example.streamforge.ui.MainTab
 import com.example.streamforge.ui.components.EmptyStateCard
@@ -119,6 +127,10 @@ fun HubScreen(
     lastHookLog: String?,
     extensionTestResult: String?,
     apifyState: ApifyUiState,
+    proxyState: ProxyUiState,
+    batchQueryState: BatchQueryUiState,
+    discoveredSiteMedia: List<DiscoveredMediaLink>,
+    isScanningSite: Boolean,
     downloads: List<DownloadItem>,
     adBlockStats: AdBlockStats,
     customRules: List<String>,
@@ -169,6 +181,30 @@ fun HubScreen(
     onToggleApifyAutoFallback: (Boolean) -> Unit,
     onRefreshApifyUsage: () -> Unit,
     onClearApifyToken: () -> Unit,
+    onSelectProxyProfile: (String?) -> Unit,
+    onSaveProxyProfile: (
+        existingId: String?,
+        label: String,
+        location: String,
+        protocol: ProxyProtocol,
+        host: String,
+        port: String,
+        username: String,
+        password: String?,
+    ) -> Unit,
+    onDeleteProxyProfile: (String) -> Unit,
+    onTestProxyConnection: (String?) -> Unit,
+    onScanWebsiteForMedia: (String) -> Unit,
+    onDownloadDiscoveredMedia: (DiscoveredMediaLink) -> Unit,
+    onDownloadAllDiscovered: () -> Unit,
+    onPlayDiscoveredMedia: (DiscoveredMediaLink) -> Unit,
+    onClearDiscoveredMedia: () -> Unit,
+    onResolveBatchQuery: (String) -> Unit,
+    onAutoDownloadBatchQuery: (String) -> Unit,
+    onChangeFileNameTemplate: (String) -> Unit,
+    onToggleAutoSubtitles: (Boolean) -> Unit,
+    onDownloadBatchSelection: (List<VideoInfo>, DownloadQuality, Boolean) -> Unit,
+    onDismissBatchDialog: () -> Unit,
     onEnqueueDownload: (String) -> Unit,
     onEnqueueBulkDownloads: (String) -> Unit,
     onPauseDownload: (String) -> Unit,
@@ -390,12 +426,31 @@ fun HubScreen(
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
                 apifyState = apifyState,
+                proxyState = proxyState,
+                batchQueryState = batchQueryState,
+                discoveredSiteMedia = discoveredSiteMedia,
+                isScanningSite = isScanningSite,
                 preferences = preferences,
                 onSaveApifyConfig = onSaveApifyConfig,
                 onToggleApifyEnabled = onToggleApifyEnabled,
                 onToggleApifyAutoFallback = onToggleApifyAutoFallback,
                 onRefreshApifyUsage = onRefreshApifyUsage,
                 onClearApifyToken = onClearApifyToken,
+                onSelectProxyProfile = onSelectProxyProfile,
+                onSaveProxyProfile = onSaveProxyProfile,
+                onDeleteProxyProfile = onDeleteProxyProfile,
+                onTestProxyConnection = onTestProxyConnection,
+                onScanWebsiteForMedia = onScanWebsiteForMedia,
+                onDownloadDiscoveredMedia = onDownloadDiscoveredMedia,
+                onDownloadAllDiscovered = onDownloadAllDiscovered,
+                onPlayDiscoveredMedia = onPlayDiscoveredMedia,
+                onClearDiscoveredMedia = onClearDiscoveredMedia,
+                onResolveBatchQuery = onResolveBatchQuery,
+                onAutoDownloadBatchQuery = onAutoDownloadBatchQuery,
+                onChangeFileNameTemplate = onChangeFileNameTemplate,
+                onToggleAutoSubtitles = onToggleAutoSubtitles,
+                onDownloadBatchSelection = onDownloadBatchSelection,
+                onDismissBatchDialog = onDismissBatchDialog,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onToggleAutoDownloadWifiOnly = onToggleAutoDownloadWifiOnly,
@@ -984,12 +1039,40 @@ private fun PluginsSection(
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
     apifyState: ApifyUiState,
+    proxyState: ProxyUiState,
+    batchQueryState: BatchQueryUiState,
+    discoveredSiteMedia: List<DiscoveredMediaLink>,
+    isScanningSite: Boolean,
     preferences: AppPreferences,
     onSaveApifyConfig: (token: String, taskId: String, enabled: Boolean, autoFallback: Boolean) -> Unit,
     onToggleApifyEnabled: (Boolean) -> Unit,
     onToggleApifyAutoFallback: (Boolean) -> Unit,
     onRefreshApifyUsage: () -> Unit,
     onClearApifyToken: () -> Unit,
+    onSelectProxyProfile: (String?) -> Unit,
+    onSaveProxyProfile: (
+        existingId: String?,
+        label: String,
+        location: String,
+        protocol: ProxyProtocol,
+        host: String,
+        port: String,
+        username: String,
+        password: String?,
+    ) -> Unit,
+    onDeleteProxyProfile: (String) -> Unit,
+    onTestProxyConnection: (String?) -> Unit,
+    onScanWebsiteForMedia: (String) -> Unit,
+    onDownloadDiscoveredMedia: (DiscoveredMediaLink) -> Unit,
+    onDownloadAllDiscovered: () -> Unit,
+    onPlayDiscoveredMedia: (DiscoveredMediaLink) -> Unit,
+    onClearDiscoveredMedia: () -> Unit,
+    onResolveBatchQuery: (String) -> Unit,
+    onAutoDownloadBatchQuery: (String) -> Unit,
+    onChangeFileNameTemplate: (String) -> Unit,
+    onToggleAutoSubtitles: (Boolean) -> Unit,
+    onDownloadBatchSelection: (List<VideoInfo>, DownloadQuality, Boolean) -> Unit,
+    onDismissBatchDialog: () -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
@@ -1157,7 +1240,7 @@ private fun DownloadsSection(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Add Download (http://, magnet:, plugin://)",
+                        text = "Download From Any Link",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -1170,7 +1253,7 @@ private fun DownloadsSection(
                             value = linkInput,
                             onValueChange = { linkInput = it },
                             singleLine = true,
-                            placeholder = { Text("https://…/video.mp4 or plugin://sample/bbb") },
+                            placeholder = { Text("YouTube, Shorts, any website URL, .mp4, magnet:, plugin://") },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -1181,13 +1264,21 @@ private fun DownloadsSection(
                                 onEnqueue(linkInput)
                                 linkInput = ""
                             },
-                            enabled = linkInput.isNotBlank(),
+                            enabled = linkInput.isNotBlank() && !isScanningSite,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .height(56.dp)
                                 .testTag("download_add_button"),
                         ) {
-                            Icon(Icons.Filled.Download, contentDescription = "Queue download")
+                            if (isScanningSite) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(Icons.Filled.Download, contentDescription = "Download or scan link")
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1197,29 +1288,158 @@ private fun DownloadsSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
+                            onClick = {
+                                onScanWebsiteForMedia(linkInput)
+                                linkInput = ""
+                            },
+                            enabled = linkInput.isNotBlank() && !isScanningSite,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("download_scan_site_btn"),
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Scan Site", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
                             onClick = { showBulkDialog = true },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .testTag("download_bulk_open_btn"),
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Bulk Add Allowed Links")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Bulk Links", maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (apifyState.enabled && apifyState.hasToken) {
-                            "Resumable HTTP uses .part + .meta across restarts. YouTube & Shorts links use your Apify task automatically."
+                            "Paste any website, YouTube, Short, .mp4, magnet:, or plugin:// link. Scans pages through your active proxy and uses Apify for YouTube/Shorts."
                         } else {
-                            "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts. Add your Apify token below to resolve YouTube & Shorts links."
+                            "Paste any website, YouTube, Short, .mp4, magnet:, or plugin:// link. Website pages are scanned automatically through your active proxy."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+        }
+
+        if (isScanningSite || discoveredSiteMedia.isNotEmpty()) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.52f),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Public, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                            Text(
+                                text = if (isScanningSite) "Scanning website…" else "Discovered Site Media (${discoveredSiteMedia.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!isScanningSite && discoveredSiteMedia.isNotEmpty()) {
+                                TextButton(
+                                    onClick = onClearDiscoveredMedia,
+                                    modifier = Modifier.testTag("discovered_media_clear_btn"),
+                                ) {
+                                    Text("Clear")
+                                }
+                            }
+                        }
+                        if (isScanningSite) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            val progressiveCount = discoveredSiteMedia.count { !it.isHls }
+                            if (progressiveCount > 0) {
+                                Button(
+                                    onClick = onDownloadAllDiscovered,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("discovered_media_download_all_btn"),
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download All Files ($progressiveCount)")
+                                }
+                            }
+                            discoveredSiteMedia.take(12).forEach { media ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        StatusPill(
+                                            text = media.formatLabel,
+                                            color = if (media.isHls) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = media.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = { onPlayDiscoveredMedia(media) },
+                                            modifier = Modifier.testTag("discovered_play_${media.formatLabel.lowercase()}"),
+                                        ) {
+                                            Icon(Icons.Filled.PlayArrow, contentDescription = "Play ${media.title}")
+                                        }
+                                        if (!media.isHls) {
+                                            IconButton(
+                                                onClick = { onDownloadDiscoveredMedia(media) },
+                                                modifier = Modifier.testTag("discovered_dl_${media.formatLabel.lowercase()}"),
+                                            ) {
+                                                Icon(Icons.Filled.Download, contentDescription = "Download ${media.title}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (discoveredSiteMedia.size > 12) {
+                                Text(
+                                    text = "Showing first 12 of ${discoveredSiteMedia.size} items (Download All queues every direct file).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            BatchDownloaderCard(
+                state = batchQueryState,
+                fileNameTemplate = preferences.fileNameTemplate,
+                autoDownloadSubtitles = preferences.autoDownloadSubtitles,
+                preferredQuality = preferences.autoDownloadQuality,
+                onResolveQuery = onResolveBatchQuery,
+                onAutoDownloadQuery = onAutoDownloadBatchQuery,
+                onChangeTemplate = onChangeFileNameTemplate,
+                onToggleSubtitles = onToggleAutoSubtitles,
+                onDownloadSelected = onDownloadBatchSelection,
+                onDismissDialog = onDismissBatchDialog,
+            )
         }
 
         item {
@@ -1230,6 +1450,16 @@ private fun DownloadsSection(
                 onToggleAutoFallback = onToggleApifyAutoFallback,
                 onRefreshUsage = onRefreshApifyUsage,
                 onClearToken = onClearApifyToken,
+            )
+        }
+
+        item {
+            ProxySettingsCard(
+                state = proxyState,
+                onSelectProfile = onSelectProxyProfile,
+                onSaveProfile = onSaveProxyProfile,
+                onDeleteProfile = onDeleteProxyProfile,
+                onTestConnection = onTestProxyConnection,
             )
         }
 

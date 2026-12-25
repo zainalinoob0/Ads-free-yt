@@ -1,5 +1,6 @@
 package com.example.streamforge.net
 
+import com.example.streamforge.model.CaptionTrack
 import com.example.streamforge.model.SponsorSegment
 import com.example.streamforge.model.VideoFormat
 import com.example.streamforge.model.VideoInfo
@@ -12,9 +13,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class BatchResolveResult(
+    val sourceTitle: String,
+    val sourceKind: String,
+    val items: List<VideoInfo>,
+)
+
 /**
  * YouTube InnerTube API client routed through the shared AdBlockInterceptor-equipped OkHttpClient.
  * Supports /youtubei/v1/player metadata + direct stream extraction, /youtubei/v1/search,
+ * playlist/channel /youtubei/v1/browse batch lookup, SRT caption extraction,
  * and SponsorBlock skip segment lookup.
  */
 class InnerTube(
@@ -32,6 +40,11 @@ class InnerTube(
         const val ANDROID_VR_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         const val IOS_USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
+        private const val MAX_CAPTION_BYTES = 2 * 1024 * 1024
+        private val PLAYLIST_ID_REGEX = Regex("[?&]list=([A-Za-z0-9_-]{10,})", RegexOption.IGNORE_CASE)
+        private val CHANNEL_ID_REGEX = Regex("youtube\\.com/channel/(UC[A-Za-z0-9_-]{20,})", RegexOption.IGNORE_CASE)
+        private val CHANNEL_HANDLE_REGEX = Regex("youtube\\.com/(@[A-Za-z0-9._-]+|c/[A-Za-z0-9._-]+|user/[A-Za-z0-9._-]+)", RegexOption.IGNORE_CASE)
+
         @Volatile
         var lastActiveUserAgent: String = ANDROID_VR_USER_AGENT
 
@@ -40,6 +53,20 @@ class InnerTube(
             ANDROID_USER_AGENT,
             IOS_USER_AGENT,
         )
+
+        fun extractPlaylistId(rawUrl: String): String? =
+            PLAYLIST_ID_REGEX.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+
+        fun extractChannelId(rawUrl: String): String? =
+            CHANNEL_ID_REGEX.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+
+        fun isPlaylistOrChannelUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.contains("youtube.com/playlist?", ignoreCase = true)) return true
+            if (extractPlaylistId(trimmed) != null && !trimmed.contains("watch?", ignoreCase = true)) return true
+            if (extractChannelId(trimmed) != null) return true
+            return CHANNEL_HANDLE_REGEX.containsMatchIn(trimmed)
+        }
     }
 
     private data class ClientSpec(
@@ -160,6 +187,7 @@ class InnerTube(
                 .ifEmpty { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
 
             val sponsors = if (includeSponsors) fetchSponsorSegments(videoId) else emptyList()
+            val captions = parseCaptions(root)
 
             VideoInfo(
                 videoId = videoId,
@@ -177,6 +205,7 @@ class InnerTube(
                         .thenByDescending { it.bitrate },
                 ),
                 sponsorSegments = sponsors,
+                captions = captions,
                 playabilityStatus = status,
                 playabilityReason = reason,
             )
@@ -238,6 +267,198 @@ class InnerTube(
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Resolves a YouTube playlist URL, channel URL (@handle or /channel/UC...),
+     * single video/Short URL, or plain search query into a selectable batch list.
+     */
+    suspend fun resolveBatchInput(rawInput: String): Result<BatchResolveResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = rawInput.trim()
+            if (trimmed.isEmpty()) error("Enter a video, playlist, channel URL, or search query")
+
+            val playlistId = extractPlaylistId(trimmed)
+            if (playlistId != null && (trimmed.contains("playlist?", true) || SourceDetector.detect(trimmed).videoId.isNullOrBlank())) {
+                val browse = fetchBrowse("VL$playlistId")
+                val items = mutableListOf<VideoInfo>()
+                collectVideoRenderers(browse, items, maxItems = 100)
+                val headerTitle = readPlaylistOrChannelTitle(browse).ifEmpty { "Playlist ($playlistId)" }
+                if (items.isNotEmpty()) {
+                    return@runCatching BatchResolveResult(headerTitle, "PLAYLIST", items.distinctBy { it.videoId })
+                }
+            }
+
+            val channelId = extractChannelId(trimmed)
+            if (channelId != null) {
+                val uploadsId = if (channelId.startsWith("UC")) "UU" + channelId.drop(2) else channelId
+                val browse = runCatching { fetchBrowse("VL$uploadsId") }.getOrElse { fetchBrowse(channelId) }
+                val items = mutableListOf<VideoInfo>()
+                collectVideoRenderers(browse, items, maxItems = 80)
+                val title = readPlaylistOrChannelTitle(browse).ifEmpty { "Channel ($channelId)" }
+                if (items.isNotEmpty()) {
+                    return@runCatching BatchResolveResult(title, "CHANNEL", items.distinctBy { it.videoId })
+                }
+            }
+
+            val handleMatch = CHANNEL_HANDLE_REGEX.find(trimmed)
+            if (handleMatch != null) {
+                val resolvedId = resolveBrowseIdFromUrl(trimmed)
+                if (!resolvedId.isNullOrBlank()) {
+                    val uploadsId = if (resolvedId.startsWith("UC")) "UU" + resolvedId.drop(2) else resolvedId
+                    val browse = runCatching { fetchBrowse("VL$uploadsId") }.getOrElse { fetchBrowse(resolvedId) }
+                    val items = mutableListOf<VideoInfo>()
+                    collectVideoRenderers(browse, items, maxItems = 80)
+                    val title = readPlaylistOrChannelTitle(browse).ifEmpty { handleMatch.groupValues[1] }
+                    if (items.isNotEmpty()) {
+                        return@runCatching BatchResolveResult(title, "CHANNEL", items.distinctBy { it.videoId })
+                    }
+                }
+                val fallbackQuery = handleMatch.groupValues[1].substringAfterLast('/').removePrefix("@")
+                val searchItems = search(fallbackQuery).getOrDefault(emptyList())
+                if (searchItems.isNotEmpty()) {
+                    return@runCatching BatchResolveResult("@$fallbackQuery", "CHANNEL", searchItems)
+                }
+            }
+
+            val videoId = SourceDetector.detect(trimmed).videoId
+            if (videoId != null) {
+                val info = player(videoId, includeSponsors = false).getOrThrow()
+                return@runCatching BatchResolveResult(info.title, "VIDEO", listOf(info))
+            }
+
+            val results = search(trimmed).getOrThrow()
+            BatchResolveResult("Search: $trimmed", "SEARCH", results)
+        }
+    }
+
+    suspend fun fetchSubtitlesAsSrt(track: CaptionTrack): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!SourceDetector.isSafeWebUrl(track.baseUrl)) error("Invalid caption URL")
+            val sep = if (track.baseUrl.contains("?")) "&" else "?"
+            val jsonUrl = if (track.baseUrl.contains("fmt=")) track.baseUrl else "${track.baseUrl}${sep}fmt=json3"
+            val req = Request.Builder()
+                .url(jsonUrl)
+                .header("User-Agent", userAgent)
+                .build()
+            resolveHttpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Captions HTTP ${res.code}")
+                val body = res.body ?: error("Empty captions response")
+                val bytes = readBounded(body.byteStream(), MAX_CAPTION_BYTES)
+                val raw = String(bytes, Charsets.UTF_8)
+                convertJson3ToSrt(raw).ifBlank { error("No timed captions found") }
+            }
+        }
+    }
+
+    private fun fetchBrowse(browseId: String): JSONObject {
+        val payload = JSONObject()
+            .put("context", buildContextJson(useAndroidClient = false))
+            .put("browseId", browseId)
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .header("User-Agent", userAgent)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        return resolveHttpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("InnerTube browse HTTP ${res.code}")
+            JSONObject(res.body?.string().orEmpty())
+        }
+    }
+
+    private fun resolveBrowseIdFromUrl(url: String): String? = runCatching {
+        val payload = JSONObject()
+            .put("context", buildContextJson(useAndroidClient = false))
+            .put("url", url)
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false")
+            .header("User-Agent", userAgent)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        resolveHttpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return@runCatching null
+            val root = JSONObject(res.body?.string().orEmpty())
+            root.optJSONObject("endpoint")
+                ?.optJSONObject("browseEndpoint")
+                ?.optString("browseId")
+                ?.takeIf { it.isNotBlank() }
+        }
+    }.getOrNull()
+
+    private fun parseCaptions(root: JSONObject): List<CaptionTrack> {
+        val arr = root.optJSONObject("captions")
+            ?.optJSONObject("playerCaptionsTracklistRenderer")
+            ?.optJSONArray("captionTracks")
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val baseUrl = obj.optString("baseUrl")
+                if (!SourceDetector.isSafeWebUrl(baseUrl)) continue
+                val lang = obj.optString("languageCode", "en")
+                val name = readText(obj.optJSONObject("name")).ifEmpty { lang.uppercase() }
+                val isAuto = obj.optString("kind").equals("asr", ignoreCase = true)
+                add(CaptionTrack(lang, name, baseUrl, isAuto))
+            }
+        }
+    }
+
+    private fun readPlaylistOrChannelTitle(root: JSONObject): String {
+        val meta = root.optJSONObject("metadata")?.optJSONObject("playlistMetadataRenderer")
+            ?: root.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")
+        val metaTitle = meta?.optString("title").orEmpty()
+        if (metaTitle.isNotBlank()) return metaTitle
+        val header = root.optJSONObject("header")
+        return readText(header?.optJSONObject("playlistHeaderRenderer")?.optJSONObject("title"))
+            .ifEmpty { header?.optJSONObject("c4TabbedHeaderRenderer")?.optString("title").orEmpty() }
+            .ifEmpty { header?.optJSONObject("pageHeaderRenderer")?.optString("pageTitle").orEmpty() }
+    }
+
+    private fun convertJson3ToSrt(raw: String): String = runCatching {
+        val events = JSONObject(raw).optJSONArray("events") ?: return ""
+        val out = StringBuilder()
+        var index = 1
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val segs = ev.optJSONArray("segs") ?: continue
+            val text = buildString {
+                for (j in 0 until segs.length()) {
+                    append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+                }
+            }.replace("\n", " ").trim()
+            if (text.isEmpty()) continue
+            val startMs = ev.optLong("tStartMs", 0L)
+            val durMs = ev.optLong("dDurationMs", 2500L).coerceAtLeast(500L)
+            out.append(index++).append('\n')
+                .append(formatSrtTime(startMs)).append(" --> ").append(formatSrtTime(startMs + durMs)).append('\n')
+                .append(text).append("\n\n")
+        }
+        out.toString()
+    }.getOrDefault("")
+
+    private fun formatSrtTime(totalMs: Long): String {
+        val safe = totalMs.coerceAtLeast(0L)
+        val hours = safe / 3_600_000L
+        val mins = (safe % 3_600_000L) / 60_000L
+        val secs = (safe % 60_000L) / 1000L
+        val ms = safe % 1000L
+        return "%02d:%02d:%02d,%03d".format(hours, mins, secs, ms)
+    }
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        stream.use { input ->
+            while (total < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                total += read
+            }
+        }
+        return out.toByteArray()
+    }
+
     private fun parseFormats(
         arr: JSONArray,
         out: MutableList<VideoFormat>,
@@ -269,20 +490,24 @@ class InnerTube(
         }
     }
 
-    private fun collectVideoRenderers(node: Any?, out: MutableList<VideoInfo>) {
-        if (out.size >= 24 || node == null) return
+    private fun collectVideoRenderers(node: Any?, out: MutableList<VideoInfo>, maxItems: Int = 24) {
+        if (out.size >= maxItems || node == null) return
         when (node) {
             is JSONObject -> {
                 val renderer = node.optJSONObject("videoRenderer")
+                    ?: node.optJSONObject("playlistVideoRenderer")
+                    ?: node.optJSONObject("playlistPanelVideoRenderer")
                 if (renderer != null) {
                     val videoId = renderer.optString("videoId")
                     if (videoId.isNotBlank()) {
                         val title = readText(renderer.optJSONObject("title"))
                         val channel = readText(renderer.optJSONObject("ownerText"))
                             .ifEmpty { readText(renderer.optJSONObject("shortBylineText")) }
+                            .ifEmpty { readText(renderer.optJSONObject("longBylineText")) }
                         val views = readText(renderer.optJSONObject("shortViewCountText"))
                             .ifEmpty { readText(renderer.optJSONObject("viewCountText")) }
                         val lengthText = readText(renderer.optJSONObject("lengthText"))
+                        val durationSec = renderer.optString("lengthSeconds").toLongOrNull() ?: 0L
                         val thumb = pickBestThumbnail(renderer.optJSONObject("thumbnail"))
                             .ifEmpty { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
                         if (title.isNotBlank()) {
@@ -292,8 +517,8 @@ class InnerTube(
                                     title = title,
                                     channelName = channel.ifEmpty { "YouTube" },
                                     viewCountText = views,
-                                    durationText = lengthText.ifEmpty { "Live" },
-                                    durationSeconds = 0L,
+                                    durationText = lengthText.ifEmpty { if (durationSec > 0) formatDuration(durationSec) else "Video" },
+                                    durationSeconds = durationSec,
                                     thumbnailUrl = thumb,
                                 ),
                             )
@@ -304,12 +529,12 @@ class InnerTube(
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    collectVideoRenderers(node.opt(k), out)
+                    collectVideoRenderers(node.opt(k), out, maxItems)
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    collectVideoRenderers(node.opt(i), out)
+                    collectVideoRenderers(node.opt(i), out, maxItems)
                 }
             }
         }

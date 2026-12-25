@@ -7,7 +7,9 @@ import com.example.streamforge.download.DownloadManager
 import com.example.streamforge.net.AdBlockInterceptor
 import com.example.streamforge.net.ApifyDownloaderClient
 import com.example.streamforge.net.InnerTube
+import com.example.streamforge.net.ProxyConfigManager
 import com.example.streamforge.net.RssFeedClient
+import com.example.streamforge.net.UniversalMediaExtractor
 import com.example.streamforge.plugins.PluginLoader
 import com.example.streamforge.torrent.TorrentEngine
 import com.example.streamforge.torrent.TorrentStreamServer
@@ -41,17 +43,25 @@ class StreamForgeApp : Application() {
         private set
     lateinit var apifyClient: ApifyDownloaderClient
         private set
+    lateinit var proxyConfigManager: ProxyConfigManager
+        private set
+    lateinit var universalMediaExtractor: UniversalMediaExtractor
+        private set
 
     override fun onCreate() {
         super.onCreate()
         adBlockInterceptor = AdBlockInterceptor(this)
+        proxyConfigManager = ProxyConfigManager(this)
         okHttpClient = OkHttpClient.Builder()
             .addInterceptor(adBlockInterceptor)
+            .proxySelector(proxyConfigManager.proxySelector)
+            .proxyAuthenticator(proxyConfigManager.proxyAuthenticator)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
 
+        universalMediaExtractor = UniversalMediaExtractor(okHttpClient, adBlockInterceptor)
         pluginLoader = PluginLoader(this, adBlockInterceptor, okHttpClient)
         innerTube = InnerTube(okHttpClient)
         rssFeedClient = RssFeedClient(okHttpClient)

@@ -60,6 +60,8 @@ class PreferencesStore(private val context: Context) {
         val SMART_STORAGE_LIMIT_MB = intPreferencesKey("smart_storage_limit_mb")
         val CUSTOM_DOWNLOAD_FOLDER_URI = stringPreferencesKey("custom_download_folder_uri")
         val CUSTOM_DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("custom_download_folder_label")
+        val FILE_NAME_TEMPLATE = stringPreferencesKey("file_name_template")
+        val AUTO_DOWNLOAD_SUBTITLES = booleanPreferencesKey("auto_download_subtitles")
         val PREFERRED_MAX_QUALITY = stringPreferencesKey("preferred_max_quality")
         val FOCUS_MODE = stringPreferencesKey("focus_mode")
         val SELECTED_CATEGORY = stringPreferencesKey("selected_category")
@@ -108,6 +110,8 @@ class PreferencesStore(private val context: Context) {
             smartStorageLimitMb = prefs[Keys.SMART_STORAGE_LIMIT_MB] ?: 1024,
             customDownloadFolderUri = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_URI]?.takeIf { it.isNotBlank() },
             customDownloadFolderLabel = prefs[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "App Storage",
+            fileNameTemplate = prefs[Keys.FILE_NAME_TEMPLATE]?.takeIf { it.isNotBlank() } ?: "\$title",
+            autoDownloadSubtitles = prefs[Keys.AUTO_DOWNLOAD_SUBTITLES] ?: false,
             preferredMaxQuality = runCatching {
                 VideoQualityCap.valueOf(prefs[Keys.PREFERRED_MAX_QUALITY] ?: VideoQualityCap.UHD8K.name)
             }.getOrDefault(VideoQualityCap.UHD8K),
@@ -272,6 +276,15 @@ class PreferencesStore(private val context: Context) {
             it[Keys.CUSTOM_DOWNLOAD_FOLDER_URI] = uri.orEmpty()
             it[Keys.CUSTOM_DOWNLOAD_FOLDER_LABEL] = label.ifBlank { "Custom Folder" }
         }
+    }
+
+    suspend fun setFileNameTemplate(template: String) {
+        val clean = template.trim().take(120).ifEmpty { "\$title" }
+        context.streamForgeDataStore.edit { it[Keys.FILE_NAME_TEMPLATE] = clean }
+    }
+
+    suspend fun setAutoDownloadSubtitles(enabled: Boolean) {
+        context.streamForgeDataStore.edit { it[Keys.AUTO_DOWNLOAD_SUBTITLES] = enabled }
     }
 
     suspend fun setPreferredMaxQuality(quality: VideoQualityCap) {
