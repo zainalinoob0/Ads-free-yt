@@ -884,13 +884,20 @@ private fun buildNouTubeInjectionJs(
               }
               continue;
             }
-            const container = el.closest('ytm-rich-item-renderer, ytm-item-section-renderer, ytm-video-with-context-renderer, ytm-shorts-lockup-view-model') || el;
+            const tightCard = el.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-shorts-lockup-view-model, ytm-compact-video-renderer');
+            let container = tightCard || el;
+            if (!tightCard) {
+              const section = el.closest('ytm-item-section-renderer');
+              if (section && section.querySelectorAll('a[href*="/watch?"], a[href*="/shorts/"]').length <= 1) {
+                container = section;
+              }
+            }
             container.dataset.sfAd = '1';
             container.style.setProperty('display', 'none', 'important');
           }
           // Catch mobile watch-page and Shorts Sponsored install/promo cards rendered without legacy ad tag names
           const cards = document.querySelectorAll(
-            'ytm-item-section-renderer, ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-reel-video-renderer, ytd-reel-video-renderer, ytm-shorts-lockup-view-model'
+            'ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-reel-video-renderer, ytd-reel-video-renderer, ytm-shorts-lockup-view-model'
           );
           for (const card of cards) {
             if (card.style.display === 'none') continue;
@@ -1172,14 +1179,26 @@ private fun buildNouTubeInjectionJs(
         try {
           const u = new URL(rawUrl, location.origin);
           if (u.pathname.indexOf('/shorts/') === 0) {
-            const seg = u.pathname.slice(8).split('/')[0];
-            return seg && seg.length === 11 ? seg : '';
+            const seg = u.pathname.slice(8).split('/')[0].split('?')[0];
+            return /^[A-Za-z0-9_-]{11}$/.test(seg) ? seg : '';
           }
           const v = u.searchParams.get('v');
-          return v && v.length === 11 ? v : '';
+          if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+          if (u.hostname.indexOf('youtu.be') !== -1) {
+            const seg = u.pathname.slice(1).split('/')[0].split('?')[0];
+            return /^[A-Za-z0-9_-]{11}$/.test(seg) ? seg : '';
+          }
+          return '';
         } catch (_) {
           return '';
         }
+      }
+
+      function normalizeYtWatchUrl(rawUrl, id) {
+        const isShort = (rawUrl || '').indexOf('/shorts/') !== -1;
+        return isShort
+          ? ('https://www.youtube.com/shorts/' + id)
+          : ('https://www.youtube.com/watch?v=' + id);
       }
 
       function isAdOrSponsoredAnchor(a, rawUrl) {
@@ -1199,7 +1218,7 @@ private fun buildNouTubeInjectionJs(
           if (a.closest('[data-sf-ad="1"], ad-slot-renderer, ytm-ad-slot-renderer, ytd-ad-slot-renderer, ytm-promoted-video-renderer, ytd-promoted-video-renderer, ytm-promoted-sparkles-web-renderer, ytd-promoted-sparkles-web-renderer, ytm-in-feed-ad-layout-renderer, ytd-in-feed-ad-layout-renderer, ytm-compact-promoted-video-renderer, ytm-companion-ad-renderer, ytm-ad-overlay-renderer, ad-badge-view-model, feed-ad-metadata-view-model')) {
             return true;
           }
-          const card = a.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-reel-video-renderer, ytd-reel-video-renderer, ytm-shorts-lockup-view-model, ytm-item-section-renderer');
+          const card = a.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-reel-video-renderer, ytd-reel-video-renderer, ytm-shorts-lockup-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer');
           if (card) {
             if (card.style && card.style.display === 'none') return true;
             if (card.querySelector('ad-badge-view-model, feed-ad-metadata-view-model, .ytp-ad-badge, [aria-label="Sponsored"], [aria-label="Ad"]')) {
@@ -1220,15 +1239,25 @@ private fun buildNouTubeInjectionJs(
         }
       }
 
+      function reportRecommendedList(urls, isManual) {
+        if (!window.AloneTubeBridge) return;
+        const payload = JSON.stringify(urls);
+        if (typeof window.AloneTubeBridge.onRecommendedVideosFoundWithMode === 'function') {
+          window.AloneTubeBridge.onRecommendedVideosFoundWithMode(payload, !!isManual);
+        } else if (typeof window.AloneTubeBridge.onRecommendedVideosFound === 'function') {
+          window.AloneTubeBridge.onRecommendedVideosFound(payload);
+        }
+      }
+
       function scanRecommendedLinks(force) {
         if (!force && !window.__sfAutoDownloadRecommended) return;
         try {
-          if (!window.AloneTubeBridge || typeof window.AloneTubeBridge.onRecommendedVideosFound !== 'function') return;
+          if (!window.AloneTubeBridge) return;
           window.__sfReportedAutoIds = window.__sfReportedAutoIds || new Set();
           const allowVideos = window.__sfAutoDownloadVideos !== false;
           const allowShorts = window.__sfAutoDownloadShorts !== false;
           if (!allowVideos && !allowShorts) {
-            if (force) window.AloneTubeBridge.onRecommendedVideosFound('[]');
+            if (force) reportRecommendedList([], true);
             return;
           }
           const currentUrl = (location.href || '').split('#')[0];
@@ -1239,14 +1268,14 @@ private fun buildNouTubeInjectionJs(
             if ((currentIsShort && allowShorts) || (!currentIsShort && allowVideos)) {
               if (!window.__sfReportedAutoIds.has(currentId)) {
                 window.__sfReportedAutoIds.add(currentId);
-                urls.push(currentUrl);
+                urls.push(normalizeYtWatchUrl(currentUrl, currentId));
               }
             }
           }
-          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?v="], a[href*="/shorts/"]'));
+          const anchors = Array.from(document.querySelectorAll('a[href*="/watch?"], a[href*="/shorts/"], a[href*="youtu.be/"]'));
           for (const a of anchors) {
-            if (urls.length >= 60) break;
-            const raw = a.href || '';
+            if (urls.length >= 100) break;
+            const raw = a.href || a.getAttribute('href') || '';
             if (!raw) continue;
             if (isAdOrSponsoredAnchor(a, raw)) continue;
             const isShort = raw.indexOf('/shorts/') !== -1;
@@ -1256,11 +1285,10 @@ private fun buildNouTubeInjectionJs(
             if (!id || (!force && id === currentId)) continue;
             if (window.__sfReportedAutoIds.has(id)) continue;
             window.__sfReportedAutoIds.add(id);
-            const clean = raw.split('#')[0];
-            urls.push(clean);
+            urls.push(normalizeYtWatchUrl(raw, id));
           }
           if (urls.length > 0 || force) {
-            window.AloneTubeBridge.onRecommendedVideosFound(JSON.stringify(urls));
+            reportRecommendedList(urls, !!force);
           }
         } catch (_) {}
       }
@@ -1781,6 +1809,11 @@ fun AdFreeYouTubeWebView(
 
                             @JavascriptInterface
                             fun onRecommendedVideosFound(jsonArray: String) {
+                                onRecommendedVideosFoundWithMode(jsonArray, false)
+                            }
+
+                            @JavascriptInterface
+                            fun onRecommendedVideosFoundWithMode(jsonArray: String, isManual: Boolean) {
                                 val parsed = runCatching {
                                     val arr = JSONArray(jsonArray)
                                     buildList {
@@ -1790,7 +1823,7 @@ fun AdFreeYouTubeWebView(
                                         }
                                     }
                                 }.getOrDefault(emptyList())
-                                if (parsed.isNotEmpty()) {
+                                if (parsed.isNotEmpty() || isManual) {
                                     post { onRecommendedVideosFound?.invoke(parsed) }
                                 }
                             }

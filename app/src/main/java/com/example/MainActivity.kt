@@ -1147,6 +1147,10 @@ private fun StreamForgeRoot(
                                 audioOnly = true,
                             )
                         },
+                        onDownloadAllPageVideos = {
+                            requestNotificationsIfNeeded()
+                            viewModel.downloadAllVideosOnCurrentPage()
+                        },
                         onOpenBackgroundPlayer = {
                             viewModel.openCurrentInBackgroundPlayer(context, currentActiveMediaUrl())
                         },
@@ -1344,6 +1348,7 @@ private fun TopRightAllOptionsMenu(
     onActionClick: (ToolbarAction) -> Unit,
     onSetFocusMode: (AppFocusMode) -> Unit,
     onDownloadAudio: () -> Unit,
+    onDownloadAllPageVideos: () -> Unit,
     onOpenBackgroundPlayer: () -> Unit,
     onOpenOfflineLibrary: () -> Unit,
     onToggleOfflineMode: () -> Unit,
@@ -1459,6 +1464,14 @@ private fun TopRightAllOptionsMenu(
                 },
             )
             DropdownMenuItem(
+                text = { Text("Download All Page Videos") },
+                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = {
+                    menuExpanded = false
+                    onDownloadAllPageVideos()
+                },
+            )
+            DropdownMenuItem(
                 text = { Text("Download Audio (M4A)") },
                 leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null) },
                 onClick = {
@@ -1475,7 +1488,7 @@ private fun TopRightAllOptionsMenu(
                 },
             )
             DropdownMenuItem(
-                text = { Text("Offline Library ($offlineReadyCount saved)") },
+                text = { Text("Downloads & Apify API ($offlineReadyCount)") },
                 leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
                 onClick = {
                     menuExpanded = false

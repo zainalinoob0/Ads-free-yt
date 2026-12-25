@@ -1218,56 +1218,128 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             lower.contains("youtube.com/ads")
     }
 
+    private enum class AutoEnqueueResult {
+        STARTED,
+        ALREADY_SAVED,
+        DISABLED_TYPE,
+        WAITING_WIFI,
+        STORAGE_FULL,
+        SKIPPED_RECENT,
+    }
+
+    private enum class AutoFinishOutcome {
+        QUEUED,
+        SPONSORED,
+        OVERSIZED,
+        UNAVAILABLE,
+        ERROR,
+    }
+
     fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
         val manualSync = pendingManualSyncFeedback
         pendingManualSyncFeedback = false
 
-        val cleanUrls = urls.filterNot { isAdVideoUrl(it) }
+        val cleanUrls = urls
+            .filterNot { isAdVideoUrl(it) }
+            .distinctBy { SourceDetector.detect(it).videoId ?: it }
         if (cleanUrls.isEmpty()) {
             if (manualSync) {
-                _statusBanner.value = "No downloadable videos or Shorts found on this page — open YouTube Home or Shorts and scroll"
+                _statusBanner.value = "0 videos or Shorts detected on this page — scroll YouTube Home and retry"
             }
             return
         }
 
+        val detectedTotal = cleanUrls.size
         val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
         val videoEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
         val shortEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
+        val unavailableCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val oversizedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val errorCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val sponsoredCount = java.util.concurrent.atomic.AtomicInteger(0)
 
+        var alreadySaved = 0
+        var disabledType = 0
+        var waitingWifi = 0
+        var storageFull = 0
         var dispatched = 0
+
         for (rawUrl in cleanUrls) {
             val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
             pendingCount.incrementAndGet()
-            val started = autoDownloadSingle(
+            val result = autoDownloadSingle(
                 rawUrl = rawUrl,
                 announce = false,
-                onFinished = { didEnqueue ->
-                    if (didEnqueue) {
-                        val vTotal = if (isShortUrl) videoEnqueued.get() else videoEnqueued.incrementAndGet()
-                        val sTotal = if (isShortUrl) shortEnqueued.incrementAndGet() else shortEnqueued.get()
-                        val parts = buildList {
-                            if (vTotal > 0) add("$vTotal video${if (vTotal == 1) "" else "s"}")
-                            if (sTotal > 0) add("$sTotal Short${if (sTotal == 1) "" else "s"}")
+                onFinished = { outcome ->
+                    when (outcome) {
+                        AutoFinishOutcome.QUEUED -> {
+                            val vTotal = if (isShortUrl) videoEnqueued.get() else videoEnqueued.incrementAndGet()
+                            val sTotal = if (isShortUrl) shortEnqueued.incrementAndGet() else shortEnqueued.get()
+                            val parts = buildList {
+                                if (vTotal > 0) add("$vTotal video${if (vTotal == 1) "" else "s"}")
+                                if (sTotal > 0) add("$sTotal Short${if (sTotal == 1) "" else "s"}")
+                            }
+                            if (parts.isNotEmpty()) {
+                                _statusBanner.value = "Detected $detectedTotal • Downloading ${parts.joinToString(" & ")}"
+                            }
                         }
-                        if (parts.isNotEmpty()) {
-                            _statusBanner.value = "Auto-saving ${parts.joinToString(" & ")} into Downloaded Videos/Shorts"
-                        }
+                        AutoFinishOutcome.SPONSORED -> sponsoredCount.incrementAndGet()
+                        AutoFinishOutcome.OVERSIZED -> oversizedCount.incrementAndGet()
+                        AutoFinishOutcome.UNAVAILABLE -> unavailableCount.incrementAndGet()
+                        AutoFinishOutcome.ERROR -> errorCount.incrementAndGet()
                     }
                     if (pendingCount.decrementAndGet() == 0 && (videoEnqueued.get() + shortEnqueued.get()) == 0 && manualSync) {
-                        _statusBanner.value = "No new playable videos found on this page — try scrolling the YouTube feed"
+                        val reasons = buildList {
+                            if (alreadySaved > 0) add("$alreadySaved already saved")
+                            if (unavailableCount.get() > 0) add("${unavailableCount.get()} without direct stream")
+                            if (oversizedCount.get() > 0) add("${oversizedCount.get()} over storage limit")
+                            if (errorCount.get() > 0) add("${errorCount.get()} failed to load")
+                            if (sponsoredCount.get() > 0) add("${sponsoredCount.get()} ad skipped")
+                        }
+                        val hint = if (unavailableCount.get() > 0 && !apifyClient.isAutoFallbackEnabled()) {
+                            " • Enable Apify fallback in Downloads"
+                        } else ""
+                        _statusBanner.value = if (reasons.isNotEmpty()) {
+                            "Detected $detectedTotal on page — ${reasons.joinToString(", ")}$hint"
+                        } else {
+                            "Detected $detectedTotal on page — no new playable streams available$hint"
+                        }
                     }
                 },
             )
-            if (started) {
-                dispatched += 1
-            } else {
-                pendingCount.decrementAndGet()
+            when (result) {
+                AutoEnqueueResult.STARTED -> dispatched += 1
+                AutoEnqueueResult.ALREADY_SAVED -> {
+                    alreadySaved += 1
+                    pendingCount.decrementAndGet()
+                }
+                AutoEnqueueResult.DISABLED_TYPE -> {
+                    disabledType += 1
+                    pendingCount.decrementAndGet()
+                }
+                AutoEnqueueResult.WAITING_WIFI -> {
+                    waitingWifi += 1
+                    pendingCount.decrementAndGet()
+                }
+                AutoEnqueueResult.STORAGE_FULL -> {
+                    storageFull += 1
+                    pendingCount.decrementAndGet()
+                }
+                AutoEnqueueResult.SKIPPED_RECENT -> pendingCount.decrementAndGet()
             }
         }
         if (dispatched == 0 && manualSync) {
-            _statusBanner.value = "All videos on this page were already saved or unavailable — scroll the YouTube feed for more"
+            _statusBanner.value = when {
+                waitingWifi > 0 -> "Smart Downloads waiting for Wi-Fi ($detectedTotal detected)"
+                storageFull > 0 -> "Storage limit reached (${prefs.smartStorageLimitMb} MB) — free space or raise limit"
+                alreadySaved > 0 -> "Detected $detectedTotal on page — all $alreadySaved already saved or queued"
+                disabledType == detectedTotal -> "Detected $detectedTotal on page — enable Videos/Shorts in Smart Downloads"
+                else -> "Detected $detectedTotal on page — all items were already checked; scroll for more"
+            }
+        } else if (dispatched > 0 && manualSync) {
+            _statusBanner.value = "Detected $detectedTotal on page — checking streams & starting downloads…"
         }
     }
 
@@ -1296,24 +1368,24 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private fun autoDownloadSingle(
         rawUrl: String,
         announce: Boolean,
-        onFinished: ((Boolean) -> Unit)? = null,
-    ): Boolean {
+        onFinished: ((AutoFinishOutcome) -> Unit)? = null,
+    ): AutoEnqueueResult {
         val prefs = preferences.value
-        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
-        if (isAdVideoUrl(rawUrl)) return false
+        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return AutoEnqueueResult.SKIPPED_RECENT
+        if (isAdVideoUrl(rawUrl)) return AutoEnqueueResult.SKIPPED_RECENT
         val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
-        if (isShortUrl && !prefs.autoDownloadShorts) return false
-        if (!isShortUrl && !prefs.autoDownloadVideos) return false
+        if (isShortUrl && !prefs.autoDownloadShorts) return AutoEnqueueResult.DISABLED_TYPE
+        if (!isShortUrl && !prefs.autoDownloadVideos) return AutoEnqueueResult.DISABLED_TYPE
         if (!isNetworkAllowedForAutoDownload()) {
             if (!wifiPausedNotified && announce) {
                 wifiPausedNotified = true
                 _statusBanner.value = "Smart Downloads waiting for Wi-Fi"
             }
-            return false
+            return AutoEnqueueResult.WAITING_WIFI
         }
         wifiPausedNotified = false
         val detected = SourceDetector.detect(rawUrl)
-        val vid = detected.videoId ?: return false
+        val vid = detected.videoId ?: return AutoEnqueueResult.SKIPPED_RECENT
 
         val isSmartCapActive = prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.SMART &&
             prefs.smartStorageLimitMb > 0
@@ -1326,13 +1398,13 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     val saved = downloadManager.getCompletedAutoSavedCount()
                     _statusBanner.value = "Storage limit reached (${prefs.smartStorageLimitMb} MB) — $saved auto-saved video/Short(s) ready"
                 }
-                return false
+                return AutoEnqueueResult.STORAGE_FULL
             }
         }
 
-        if (vid in autoOversizedVideoIds || vid in autoUnavailableVideoIds) return false
-        if (!autoQueuedVideoIds.add(vid)) return false
-        if (downloadManager.hasDownloadMatching(vid)) return false
+        if (vid in autoOversizedVideoIds || vid in autoUnavailableVideoIds) return AutoEnqueueResult.SKIPPED_RECENT
+        if (downloadManager.hasDownloadMatching(vid)) return AutoEnqueueResult.ALREADY_SAVED
+        if (!autoQueuedVideoIds.add(vid)) return AutoEnqueueResult.ALREADY_SAVED
 
         viewModelScope.launch {
             autoResolveSemaphore.withPermit {
@@ -1341,7 +1413,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     val titleLower = info.title.trim().lowercase()
                     if (titleLower == "sponsored" || titleLower == "advertisement" || titleLower.startsWith("sponsored ad")) {
                         autoUnavailableVideoIds.add(vid)
-                        onFinished?.invoke(false)
+                        onFinished?.invoke(AutoFinishOutcome.SPONSORED)
                         return@onSuccess
                     }
                     val dlQuality = prefs.autoDownloadQuality
@@ -1353,7 +1425,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
                     if (isSmartCapActive && remaining < 1024L * 1024L) {
                         autoQueuedVideoIds.remove(vid)
-                        onFinished?.invoke(false)
+                        onFinished?.invoke(AutoFinishOutcome.OVERSIZED)
                         return@onSuccess
                     }
 
@@ -1450,10 +1522,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             if (announce) {
                                 _statusBanner.value = "Auto-saving ${if (isShort) "Short" else "video"} (${if (isAudioMode) "Audio" else chosenVideo.qualityLabel}): ${info.title}"
                             }
-                            onFinished?.invoke(true)
+                            onFinished?.invoke(AutoFinishOutcome.QUEUED)
                         } else {
                             autoUnavailableVideoIds.add(vid)
-                            onFinished?.invoke(false)
+                            onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
                         }
                     } else {
                         val shouldTryApify = !(isSmartCapActive && info.formats.isNotEmpty()) && apifyClient.isAutoFallbackEnabled()
@@ -1485,18 +1557,19 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             }
                             if (queued != null) {
                                 refreshApifyUsage(silent = true)
-                                onFinished?.invoke(true)
+                                onFinished?.invoke(AutoFinishOutcome.QUEUED)
                             } else {
                                 autoUnavailableVideoIds.add(vid)
-                                onFinished?.invoke(false)
+                                onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
                             }
                         } else {
                             if (isSmartCapActive && info.formats.isNotEmpty()) {
                                 autoOversizedVideoIds.add(vid)
+                                onFinished?.invoke(AutoFinishOutcome.OVERSIZED)
                             } else {
                                 autoUnavailableVideoIds.add(vid)
+                                onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
                             }
-                            onFinished?.invoke(false)
                         }
                     }
                 }.onFailure {
@@ -1527,19 +1600,19 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         if (queued != null) {
                             refreshApifyUsage(silent = true)
-                            onFinished?.invoke(true)
+                            onFinished?.invoke(AutoFinishOutcome.QUEUED)
                         } else {
                             autoUnavailableVideoIds.add(vid)
-                            onFinished?.invoke(false)
+                            onFinished?.invoke(AutoFinishOutcome.ERROR)
                         }
                     } else {
                         autoUnavailableVideoIds.add(vid)
-                        onFinished?.invoke(false)
+                        onFinished?.invoke(AutoFinishOutcome.ERROR)
                     }
                 }
             }
         }
-        return true
+        return AutoEnqueueResult.STARTED
     }
 
     fun extractAudioFromDownload(item: DownloadItem) {
@@ -1862,16 +1935,12 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 if (!firstDispatch) {
                     _videoCommandEvent.value = WebCommandEvent(id = System.nanoTime(), type = WebCommandType.SCAN_RECOMMENDED)
                 }
-                delay(650L)
-                if (preferences.value.autoOfflineDownloadEnabled && pendingManualSyncFeedback) {
-                    com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
-                        enabled = true,
-                        allowVideos = preferences.value.autoDownloadVideos,
-                        allowShorts = preferences.value.autoDownloadShorts,
-                    )
-                }
             }
         }
+    }
+
+    fun downloadAllVideosOnCurrentPage() {
+        syncSmartDownloadsNow()
     }
 
     fun setAutoDownloadWifiOnly(enabled: Boolean) {
