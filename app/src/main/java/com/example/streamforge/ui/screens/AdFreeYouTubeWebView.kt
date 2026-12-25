@@ -877,6 +877,7 @@ private fun buildNouTubeInjectionJs(
           for (const el of adTags) {
             const reel = el.closest('ytm-reel-video-renderer, ytd-reel-video-renderer, reel-item-renderer');
             if (reel) {
+              reel.dataset.sfAd = '1';
               reel.style.setProperty('display', 'none', 'important');
               if (reel.hasAttribute('is-active') || reel.getBoundingClientRect().height > 100) {
                 skipSponsoredShortIfActive(reel);
@@ -884,6 +885,7 @@ private fun buildNouTubeInjectionJs(
               continue;
             }
             const container = el.closest('ytm-rich-item-renderer, ytm-item-section-renderer, ytm-video-with-context-renderer, ytm-shorts-lockup-view-model') || el;
+            container.dataset.sfAd = '1';
             container.style.setProperty('display', 'none', 'important');
           }
           // Catch mobile watch-page and Shorts Sponsored install/promo cards rendered without legacy ad tag names
@@ -911,6 +913,7 @@ private fun buildNouTubeInjectionJs(
             }
             if (isSponsored) {
               const isReel = card.tagName.includes('REEL');
+              card.dataset.sfAd = '1';
               card.style.setProperty('display', 'none', 'important');
               if (isReel && (card.hasAttribute('is-active') || location.pathname.indexOf('/shorts') === 0)) {
                 skipSponsoredShortIfActive(card);
@@ -1179,6 +1182,44 @@ private fun buildNouTubeInjectionJs(
         }
       }
 
+      function isAdOrSponsoredAnchor(a, rawUrl) {
+        try {
+          const lowerUrl = (rawUrl || '').toLowerCase();
+          if (
+            lowerUrl.includes('googleadservices') ||
+            lowerUrl.includes('doubleclick') ||
+            lowerUrl.includes('pagead') ||
+            lowerUrl.includes('adurl=') ||
+            lowerUrl.includes('ad_type=') ||
+            lowerUrl.includes('/aclk') ||
+            lowerUrl.includes('syndication') ||
+            lowerUrl.includes('youtube.com/ads')
+          ) return true;
+          if (!a) return false;
+          if (a.closest('[data-sf-ad="1"], ad-slot-renderer, ytm-ad-slot-renderer, ytd-ad-slot-renderer, ytm-promoted-video-renderer, ytd-promoted-video-renderer, ytm-promoted-sparkles-web-renderer, ytd-promoted-sparkles-web-renderer, ytm-in-feed-ad-layout-renderer, ytd-in-feed-ad-layout-renderer, ytm-compact-promoted-video-renderer, ytm-companion-ad-renderer, ytm-ad-overlay-renderer, ad-badge-view-model, feed-ad-metadata-view-model')) {
+            return true;
+          }
+          const card = a.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-reel-video-renderer, ytd-reel-video-renderer, ytm-shorts-lockup-view-model, ytm-item-section-renderer');
+          if (card) {
+            if (card.style && card.style.display === 'none') return true;
+            if (card.querySelector('ad-badge-view-model, feed-ad-metadata-view-model, .ytp-ad-badge, [aria-label="Sponsored"], [aria-label="Ad"]')) {
+              return true;
+            }
+            const badges = card.querySelectorAll('span, badge-shape, yt-formatted-string');
+            for (const b of badges) {
+              if (b.children.length > 0) continue;
+              const t = (b.textContent || '').trim();
+              if (t === 'Sponsored' || t.startsWith('Sponsored ·') || t.startsWith('Sponsored•') || t === 'Promoted' || t === 'Ad' || t === 'Sponsored ad') {
+                return true;
+              }
+            }
+          }
+          return false;
+        } catch (_) {
+          return false;
+        }
+      }
+
       function scanRecommendedLinks(force) {
         if (!force && !window.__sfAutoDownloadRecommended) return;
         try {
@@ -1186,11 +1227,14 @@ private fun buildNouTubeInjectionJs(
           window.__sfReportedAutoIds = window.__sfReportedAutoIds || new Set();
           const allowVideos = window.__sfAutoDownloadVideos !== false;
           const allowShorts = window.__sfAutoDownloadShorts !== false;
-          if (!allowVideos && !allowShorts) return;
+          if (!allowVideos && !allowShorts) {
+            if (force) window.AloneTubeBridge.onRecommendedVideosFound('[]');
+            return;
+          }
           const currentUrl = (location.href || '').split('#')[0];
           const currentId = extractYtId(currentUrl);
           const urls = [];
-          if (force && currentId) {
+          if (force && currentId && !window.__sfAdActive && !isAdOrSponsoredAnchor(null, currentUrl)) {
             const currentIsShort = currentUrl.indexOf('/shorts/') !== -1;
             if ((currentIsShort && allowShorts) || (!currentIsShort && allowVideos)) {
               if (!window.__sfReportedAutoIds.has(currentId)) {
@@ -1204,7 +1248,7 @@ private fun buildNouTubeInjectionJs(
             if (urls.length >= 60) break;
             const raw = a.href || '';
             if (!raw) continue;
-            if (raw.includes('googleadservices') || raw.includes('doubleclick')) continue;
+            if (isAdOrSponsoredAnchor(a, raw)) continue;
             const isShort = raw.indexOf('/shorts/') !== -1;
             if (isShort && !allowShorts) continue;
             if (!isShort && !allowVideos) continue;
@@ -1215,7 +1259,7 @@ private fun buildNouTubeInjectionJs(
             const clean = raw.split('#')[0];
             urls.push(clean);
           }
-          if (urls.length > 0) {
+          if (urls.length > 0 || force) {
             window.AloneTubeBridge.onRecommendedVideosFound(JSON.stringify(urls));
           }
         } catch (_) {}

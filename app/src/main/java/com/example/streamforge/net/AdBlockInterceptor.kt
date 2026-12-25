@@ -85,12 +85,32 @@ class AdBlockInterceptor(context: Context) : Interceptor {
         publishStats(event = null)
     }
 
+    private val protectedCoreUrls = listOf(
+        "https://m.youtube.com/",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://youtubei.googleapis.com/youtubei/v1/player",
+        "https://rr1---sn-test.googlevideo.com/videoplayback?id=123",
+        "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "http://127.0.0.1:8888/stream",
+        "https://api.github.com/repos/test/repo/zipball",
+    )
+
+    private val unsafeRuleMarkers = listOf(
+        "<", ">", "\"", "'", "`", ";", "{", "}", "<!", "data-", "lang=", "dir=",
+        "href=", "src=", "xmlns", "charset=", "rel=",
+    )
+
     fun setPluginRegexRules(patterns: List<String>) {
         pluginRegexRules.clear()
         patterns.forEach { pattern ->
-            runCatching {
-                pluginRegexRules.add(pattern to Regex(pattern, RegexOption.IGNORE_CASE))
-            }
+            val trimmed = pattern.trim()
+            val lower = trimmed.lowercase()
+            if (trimmed.length < 4 || trimmed.length > 180) return@forEach
+            if (unsafeRuleMarkers.any { lower.contains(it) }) return@forEach
+            val compiled = runCatching { Regex(trimmed, RegexOption.IGNORE_CASE) }.getOrNull() ?: return@forEach
+            // Never allow a plugin rule to accidentally block core playback, API, thumbnail, or local streaming URLs
+            if (protectedCoreUrls.any { compiled.containsMatchIn(it) }) return@forEach
+            pluginRegexRules.add(trimmed to compiled)
         }
         publishStats(event = null)
     }

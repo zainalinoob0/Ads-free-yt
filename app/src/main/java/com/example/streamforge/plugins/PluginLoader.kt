@@ -38,18 +38,38 @@ class PluginLoader(
         const val MAX_PACKAGE_BYTES = 10L * 1024L * 1024L
         const val MAX_PLUGIN_CSS_BYTES = 32 * 1024
         const val MAX_TOTAL_CSS_BYTES = 128 * 1024
+
+        val PROTECTED_CORE_URLS = listOf(
+            "https://m.youtube.com/",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtubei.googleapis.com/youtubei/v1/player",
+            "https://rr1---sn-test.googlevideo.com/videoplayback?id=123",
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            "http://127.0.0.1:8888/stream",
+            "https://api.github.com/repos/test/repo/zipball",
+        )
+
+        val UNSAFE_RULE_MARKERS = listOf(
+            "<", ">", "\"", "'", "`", ";", "{", "}", "<!", "data-", "lang=", "dir=",
+            "href=", "src=", "xmlns", "charset=", "rel=",
+        )
     }
 
     private val pluginsRootDir: File = File(context.filesDir, "plugins").apply { mkdirs() }
     private val registryFile: File = File(pluginsRootDir, "registry.json")
+    private val settingsFile: File = File(pluginsRootDir, "settings.json")
 
     private val _plugins = MutableStateFlow<List<PluginInfo>>(emptyList())
     val plugins: StateFlow<List<PluginInfo>> = _plugins.asStateFlow()
+
+    private val _allExtensionsEnabled = MutableStateFlow(true)
+    val allExtensionsEnabled: StateFlow<Boolean> = _allExtensionsEnabled.asStateFlow()
 
     private val _lastHookLog = MutableStateFlow<String?>(null)
     val lastHookLog: StateFlow<String?> = _lastHookLog.asStateFlow()
 
     init {
+        loadSettings()
         loadPersistedPlugins()
         syncFilterRules()
     }
@@ -70,8 +90,12 @@ class PluginLoader(
 
     suspend fun importFromUrl(rawUrl: String): Result<PluginInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedUrl = normalizeExtensionUrl(rawUrl)
-                ?: error("Enter a valid https:// extension link")
+            val trimmedInput = rawUrl.trim()
+            if (isUnsupportedStorePageUrl(trimmedInput)) {
+                error("Browser store web pages (Chrome Web Store / Firefox Add-ons / Edge Add-ons) cannot be imported directly. Paste a direct .zip / .sfplugin / .css / .json / .txt / .hosts file link or a GitHub repo link instead.")
+            }
+            val normalizedUrl = normalizeExtensionUrl(trimmedInput)
+                ?: error("Enter a valid https:// extension or GitHub link")
             val urlPathName = normalizedUrl.substringBefore('?').substringBefore('#')
                 .substringAfterLast('/').ifBlank { "remote_extension" }
             if (isBlockedExecutableName(urlPathName.lowercase())) {
@@ -82,18 +106,28 @@ class PluginLoader(
             val request = Request.Builder()
                 .url(normalizedUrl)
                 .header("User-Agent", "AloneTube/1.0 (ExtensionImporter)")
+                .header("Accept", "application/zip, application/octet-stream, application/json, text/css, text/plain, */*")
                 .build()
 
             val (bytes, resolvedFileName) = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    error("Download failed (HTTP ${response.code}). Check the extension link.")
+                    error("Download failed (HTTP ${response.code}). Check that the link points to a public file or GitHub repo.")
                 }
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 if (contentType.contains("android.package-archive") || contentType.contains("java-archive")) {
                     error("Rejected executable download ($contentType). Only declarative extensions are allowed.")
                 }
+                if (contentType.contains("text/html") || contentType.contains("application/xhtml+xml")) {
+                    error("That link returned a web page (HTML), not an extension file. Use a direct .zip, .css, .json, .txt, .hosts, or GitHub repo URL.")
+                }
                 val dispositionName = extractContentDispositionFileName(response.header("Content-Disposition"))
-                val finalName = dispositionName?.takeIf { it.isNotBlank() } ?: urlPathName
+                val finalName = dispositionName?.takeIf { it.isNotBlank() }
+                    ?: if (normalizedUrl.contains("api.github.com/repos/")) {
+                        normalizedUrl.substringAfter("repos/").substringBefore("/zipball")
+                            .substringAfter('/').ifBlank { "github_repo" } + ".zip"
+                    } else {
+                        urlPathName
+                    }
                 if (isBlockedExecutableName(finalName.lowercase())) {
                     error("Rejected executable file ($finalName). Only declarative extensions are allowed.")
                 }
@@ -121,21 +155,32 @@ class PluginLoader(
                 data to finalName
             }
 
-            installFromBytes(bytes, resolvedFileName)
+            installFromBytes(bytes, resolvedFileName, sourceUrl = trimmedInput)
         }
     }
 
-    private fun installFromBytes(rawBytes: ByteArray, fileName: String): PluginInfo {
+    private fun installFromBytes(
+        rawBytes: ByteArray,
+        fileName: String,
+        sourceUrl: String = "",
+    ): PluginInfo {
         val lowerName = fileName.lowercase()
         val isZip = lowerName.endsWith(".sfplugin") ||
             lowerName.endsWith(".zip") ||
             lowerName.endsWith(".xpi") ||
             (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte())
 
+        if (!isZip) {
+            val asText = rawBytes.toString(Charsets.UTF_8)
+            if (looksLikeHtmlDocument(asText) || lowerName.endsWith(".html") || lowerName.endsWith(".htm") || lowerName.endsWith(".git")) {
+                error("Rejected HTML web page ($fileName). Please import a real .zip, .sfplugin, .css, .json, .js rules, .txt, or .hosts file.")
+            }
+        }
+
         val info = if (isZip) {
-            importFromZipBytes(rawBytes, fileName)
+            importFromZipBytes(rawBytes, fileName, sourceUrl)
         } else {
-            importFromPlainFile(rawBytes.toString(Charsets.UTF_8), fileName)
+            importFromPlainFile(rawBytes.toString(Charsets.UTF_8), fileName, sourceUrl)
         }
 
         _plugins.update { existing ->
@@ -143,9 +188,18 @@ class PluginLoader(
         }
         persistRegistry()
         syncFilterRules()
-        val cssNote = if (info.customCss.isNotBlank()) ", CSS theme" else ""
-        _lastHookLog.value = "Installed '${info.name}' v${info.version} (${info.blockRules.size} rule(s), ${info.resolveRewrites.size} rewrite(s)$cssNote)"
+        val cssNote = if (info.customCss.isNotBlank()) ", CSS" else ""
+        val rwNote = if (info.resolveRewrites.isNotEmpty()) ", ${info.resolveRewrites.size} rewrite(s)" else ""
+        _lastHookLog.value = "Installed '${info.name}' v${info.version} (${info.blockRules.size} rule(s)$rwNote$cssNote)"
         return info
+    }
+
+    private fun isUnsupportedStorePageUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("chromewebstore.google.com") ||
+            lower.contains("chrome.google.com/webstore") ||
+            lower.contains("addons.mozilla.org") ||
+            lower.contains("microsoftedge.microsoft.com/addons")
     }
 
     private fun normalizeExtensionUrl(rawUrl: String): String? {
@@ -153,13 +207,37 @@ class PluginLoader(
         if (trimmed.isEmpty()) return null
         val githubBlob = Regex("""^https://github\.com/([^/]+)/([^/]+)/blob/(.+)$""", RegexOption.IGNORE_CASE)
             .matchEntire(trimmed)
-        val candidate = if (githubBlob != null) {
-            val (owner, repo, rest) = githubBlob.destructured
-            "https://raw.githubusercontent.com/$owner/$repo/$rest"
-        } else {
-            trimmed
+        val githubTree = Regex("""^https://github\.com/([^/]+)/([^/]+)/tree/([^/?#]+).*$""", RegexOption.IGNORE_CASE)
+            .matchEntire(trimmed)
+        val githubRepo = Regex("""^https://github\.com/([^/]+)/([^/?#]+?)(?:\.git)?/?(?:[?#].*)?$""", RegexOption.IGNORE_CASE)
+            .matchEntire(trimmed)
+
+        val candidate = when {
+            githubBlob != null -> {
+                val (owner, repo, rest) = githubBlob.destructured
+                "https://raw.githubusercontent.com/$owner/$repo/$rest"
+            }
+            githubTree != null -> {
+                val (owner, repo, branch) = githubTree.destructured
+                "https://api.github.com/repos/$owner/$repo/zipball/$branch"
+            }
+            githubRepo != null -> {
+                val (owner, repo) = githubRepo.destructured
+                "https://api.github.com/repos/$owner/$repo/zipball"
+            }
+            else -> trimmed
         }
         return candidate.takeIf { SourceDetector.isSafeWebUrl(it) }
+    }
+
+    private fun looksLikeHtmlDocument(text: String): Boolean {
+        val start = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').take(240).lowercase()
+        return start.startsWith("<!doctype html") ||
+            start.startsWith("<html") ||
+            start.startsWith("<head") ||
+            start.startsWith("<body") ||
+            start.startsWith("<meta ") ||
+            start.startsWith("<script")
     }
 
     private fun extractContentDispositionFileName(header: String?): String? {
@@ -174,7 +252,7 @@ class PluginLoader(
             .takeIf { it.isNotBlank() }
     }
 
-    private fun importFromZipBytes(rawBytes: ByteArray, archiveName: String): PluginInfo {
+    private fun importFromZipBytes(rawBytes: ByteArray, archiveName: String, sourceUrl: String): PluginInfo {
         val tempDir = File(pluginsRootDir, "tmp_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         try {
             val blockedBinaryFound = mutableListOf<String>()
@@ -313,14 +391,22 @@ class PluginLoader(
                 }
             }
 
+            val safeRules = blockRules.filter { isSafeBlockRule(it) }.distinct()
+            val safeRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith }
+            val safeSchemes = schemes.distinct()
             val customCss = cssBuilder.toString().trim()
+
+            if (safeRules.isEmpty() && safeRewrites.isEmpty() && safeSchemes.isEmpty() && customCss.isBlank()) {
+                error("No Android-compatible filter rules, CSS themes, or URL rewrites found in '$archiveName'. Desktop Python, Node.js, or executable browser scripts cannot run inside AloneTube.")
+            }
+
             if (preview.isBlank()) {
                 val entryFile = File(contentRoot, entryFileName)
                 if (entryFile.exists()) preview = runCatching { entryFile.readText().take(800) }.getOrDefault("")
                 if (preview.isBlank() && customCss.isNotBlank()) preview = customCss.take(800)
             }
 
-            val resolvedHooks = buildHooks(hooks, blockRules, rewrites, schemes, customCss.isNotBlank())
+            val resolvedHooks = buildHooks(hooks, safeRules, safeRewrites, safeSchemes, customCss.isNotBlank())
             val safeFolder = name.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifEmpty { "plugin" }
             val destDir = File(pluginsRootDir, safeFolder)
             if (destDir.exists()) destDir.deleteRecursively()
@@ -338,21 +424,25 @@ class PluginLoader(
                 hooks = resolvedHooks,
                 enabled = true,
                 isBuiltInSample = false,
-                blockRules = blockRules.distinct(),
-                resolveRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith },
-                downloadSchemes = schemes.distinct(),
+                blockRules = safeRules,
+                resolveRewrites = safeRewrites,
+                downloadSchemes = safeSchemes,
                 customCss = customCss,
                 scriptPreview = preview,
                 installDirPath = destDir.absolutePath,
+                sourceUrl = sourceUrl,
             )
         } finally {
             if (tempDir.exists()) tempDir.deleteRecursively()
         }
     }
 
-    private fun importFromPlainFile(text: String, fileName: String): PluginInfo {
+    private fun importFromPlainFile(text: String, fileName: String, sourceUrl: String): PluginInfo {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) error("Selected file is empty")
+        if (looksLikeHtmlDocument(trimmed)) {
+            error("Rejected HTML web page ($fileName). Import a .zip, .sfplugin, .css, .json, .js rules, .txt, or .hosts file.")
+        }
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val baseName = fileName.substringBeforeLast('.').ifBlank { "Imported Extension" }
 
@@ -390,7 +480,11 @@ class PluginLoader(
             extractLineRules(trimmed, blockRules)
         }
 
-        if (blockRules.isEmpty() && rewrites.isEmpty() && schemes.isEmpty() && customCss.isBlank()) {
+        val safeRules = blockRules.filter { isSafeBlockRule(it) }.distinct()
+        val safeRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith }
+        val safeSchemes = schemes.distinct()
+
+        if (safeRules.isEmpty() && safeRewrites.isEmpty() && safeSchemes.isEmpty() && customCss.isBlank()) {
             error("No valid filter rules, CSS styles, rewrites, or downloader routes found in $fileName")
         }
 
@@ -405,15 +499,16 @@ class PluginLoader(
             author = author,
             description = description,
             entryFile = fileName,
-            hooks = buildHooks(hooks, blockRules, rewrites, schemes, customCss.isNotBlank()),
+            hooks = buildHooks(hooks, safeRules, safeRewrites, safeSchemes, customCss.isNotBlank()),
             enabled = true,
             isBuiltInSample = false,
-            blockRules = blockRules.distinct(),
-            resolveRewrites = rewrites.distinctBy { it.matchPattern + "->" + it.replaceWith },
-            downloadSchemes = schemes.distinct(),
+            blockRules = safeRules,
+            resolveRewrites = safeRewrites,
+            downloadSchemes = safeSchemes,
             customCss = customCss,
             scriptPreview = trimmed.take(800),
             installDirPath = destDir.absolutePath,
+            sourceUrl = sourceUrl,
         )
     }
 
@@ -512,6 +607,17 @@ class PluginLoader(
         _lastHookLog.value = "Installed sample plugin '${sample.name}' with 4 filter rules"
     }
 
+    fun setAllExtensionsEnabled(enabled: Boolean) {
+        _allExtensionsEnabled.value = enabled
+        persistSettings()
+        syncFilterRules()
+        _lastHookLog.value = if (enabled) {
+            "Extensions resumed (${onFilterRules().size} active rule(s))"
+        } else {
+            "All extensions paused — built-in AdBlock remains active"
+        }
+    }
+
     fun togglePlugin(pluginId: String, enabled: Boolean) {
         _plugins.update { list ->
             list.map { if (it.id == pluginId) it.copy(enabled = enabled) else it }
@@ -520,8 +626,133 @@ class PluginLoader(
         syncFilterRules()
         val p = _plugins.value.firstOrNull { it.id == pluginId }
         if (p != null) {
-            _lastHookLog.value = "${if (enabled) "Enabled" else "Disabled"} '${p.name}' (${onFilterRules().size} active rules)"
+            _lastHookLog.value = "${if (enabled) "Enabled" else "Disabled"} '${p.name}' (${onFilterRules().size} active rule(s))"
         }
+    }
+
+    fun togglePluginHook(pluginId: String, hook: String, enabled: Boolean) {
+        val normHook = hook.lowercase()
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else {
+                    val updatedDisabled = if (enabled) {
+                        p.disabledHooks.filterNot { it.equals(normHook, ignoreCase = true) }
+                    } else {
+                        (p.disabledHooks + normHook).distinct()
+                    }
+                    p.copy(disabledHooks = updatedDisabled)
+                }
+            }
+        }
+        persistRegistry()
+        syncFilterRules()
+        val p = _plugins.value.firstOrNull { it.id == pluginId }
+        if (p != null) {
+            _lastHookLog.value = "${if (enabled) "Turned ON" else "Turned OFF"} '$normHook' hook for '${p.name}'"
+        }
+    }
+
+    fun updatePluginDetails(pluginId: String, name: String, description: String, customCss: String) {
+        val cleanedCss = customCss.trim().take(MAX_PLUGIN_CSS_BYTES)
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else {
+                    val updatedHooks = buildHooks(
+                        explicit = p.hooks.filterNot { it.equals("style", ignoreCase = true) },
+                        blockRules = p.blockRules,
+                        rewrites = p.resolveRewrites,
+                        schemes = p.downloadSchemes,
+                        hasCss = cleanedCss.isNotBlank(),
+                    )
+                    p.copy(
+                        name = name.trim().ifBlank { p.name },
+                        description = description.trim(),
+                        customCss = cleanedCss,
+                        hooks = updatedHooks,
+                    )
+                }
+            }
+        }
+        persistRegistry()
+        syncFilterRules()
+        _lastHookLog.value = "Updated extension settings"
+    }
+
+    fun addPluginFilterRule(pluginId: String, rawRule: String): Result<Unit> = runCatching {
+        val trimmed = rawRule.trim()
+        if (!isSafeBlockRule(trimmed)) {
+            error("Rule rejected: must be 4–180 chars, no HTML markup, and cannot block YouTube/core playback hosts")
+        }
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else {
+                    val rules = (p.blockRules + trimmed).distinct()
+                    val hooks = (p.hooks + "filter").distinct()
+                    p.copy(blockRules = rules, hooks = hooks)
+                }
+            }
+        }
+        persistRegistry()
+        syncFilterRules()
+        _lastHookLog.value = "Added filter rule: $trimmed"
+    }
+
+    fun removePluginFilterRule(pluginId: String, rule: String) {
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else p.copy(blockRules = p.blockRules.filterNot { it == rule })
+            }
+        }
+        persistRegistry()
+        syncFilterRules()
+        _lastHookLog.value = "Removed filter rule"
+    }
+
+    fun addPluginRewriteRule(
+        pluginId: String,
+        matchPattern: String,
+        replaceWith: String,
+        label: String,
+    ): Result<Unit> = runCatching {
+        val m = matchPattern.trim()
+        val r = replaceWith.trim()
+        if (m.isEmpty() || r.isEmpty()) error("Both Match and Replace fields are required")
+        runCatching { Regex(m) }.onFailure { error("Invalid regex pattern: ${it.localizedMessage}") }
+        val entry = PluginRuleRewrite(m, r, label.trim())
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else {
+                    val rewrites = (p.resolveRewrites + entry).distinctBy { it.matchPattern + "->" + it.replaceWith }
+                    val hooks = (p.hooks + listOf("resolve", "download")).distinct()
+                    p.copy(resolveRewrites = rewrites, hooks = hooks)
+                }
+            }
+        }
+        persistRegistry()
+        _lastHookLog.value = "Added URL rewrite route"
+    }
+
+    fun removePluginRewriteRule(pluginId: String, rewrite: PluginRuleRewrite) {
+        _plugins.update { list ->
+            list.map { p ->
+                if (p.id != pluginId) p else p.copy(
+                    resolveRewrites = p.resolveRewrites.filterNot {
+                        it.matchPattern == rewrite.matchPattern && it.replaceWith == rewrite.replaceWith
+                    },
+                )
+            }
+        }
+        persistRegistry()
+        _lastHookLog.value = "Removed URL rewrite route"
+    }
+
+    suspend fun updatePluginFromSource(pluginId: String): Result<PluginInfo> {
+        val existing = _plugins.value.firstOrNull { it.id == pluginId }
+            ?: return Result.failure(IllegalArgumentException("Extension not found"))
+        if (existing.sourceUrl.isBlank()) {
+            return Result.failure(IllegalStateException("This extension was imported locally and has no update link"))
+        }
+        return importFromUrl(existing.sourceUrl)
     }
 
     fun removePlugin(pluginId: String) {
@@ -535,11 +766,79 @@ class PluginLoader(
         _plugins.update { list -> list.filterNot { it.id == pluginId } }
         persistRegistry()
         syncFilterRules()
+        _lastHookLog.value = target?.let { "Removed '${it.name}'" }
     }
 
+    fun removeBrokenOrEmptyPlugins(): Int {
+        val toRemove = _plugins.value.filter { p ->
+            isCorruptedHtmlPlugin(p) || (p.blockRules.isEmpty() && p.resolveRewrites.isEmpty() && p.downloadSchemes.isEmpty() && p.customCss.isBlank())
+        }
+        if (toRemove.isEmpty()) {
+            _lastHookLog.value = "All installed extensions are clean and valid"
+            return 0
+        }
+        toRemove.forEach { target ->
+            if (target.installDirPath.isNotBlank()) {
+                val dir = File(target.installDirPath)
+                if (dir.exists() && dir.canonicalPath.startsWith(pluginsRootDir.canonicalPath + File.separator)) {
+                    dir.deleteRecursively()
+                }
+            }
+        }
+        val removeIds = toRemove.map { it.id }.toSet()
+        _plugins.update { list -> list.filterNot { it.id in removeIds } }
+        persistRegistry()
+        syncFilterRules()
+        _lastHookLog.value = "Removed ${toRemove.size} invalid/empty extension(s)"
+        return toRemove.size
+    }
+
+    fun clearAllPlugins() {
+        _plugins.value.forEach { target ->
+            if (target.installDirPath.isNotBlank()) {
+                val dir = File(target.installDirPath)
+                if (dir.exists() && dir.canonicalPath.startsWith(pluginsRootDir.canonicalPath + File.separator)) {
+                    dir.deleteRecursively()
+                }
+            }
+        }
+        _plugins.value = emptyList()
+        persistRegistry()
+        syncFilterRules()
+        _lastHookLog.value = "Cleared all extensions"
+    }
+
+    fun syncNow() {
+        syncFilterRules()
+        val activeCount = if (_allExtensionsEnabled.value) _plugins.value.count { it.enabled } else 0
+        _lastHookLog.value = "Synced: $activeCount active extension(s), ${onFilterRules().size} rule(s)"
+    }
+
+    fun testUrlAgainstExtensions(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return "Enter a URL to test"
+        if (!_allExtensionsEnabled.value) return "All extensions are currently paused"
+        val resolved = onResolve(trimmed)
+        val downloadRoute = onDownload(trimmed)
+        val (blocked, reason) = adBlockInterceptor.inspectUrl(trimmed)
+        val parts = mutableListOf<String>()
+        if (blocked) parts.add("BLOCKED ($reason)") else parts.add("ALLOWED")
+        if (resolved != trimmed) parts.add("Resolve → $resolved")
+        if (downloadRoute != null) parts.add("Download → $downloadRoute")
+        if (parts.size == 1) parts.add("No rewrite/download route matched")
+        return parts.joinToString(" • ")
+    }
+
+    private fun isHookActive(plugin: PluginInfo, hook: String): Boolean =
+        _allExtensionsEnabled.value &&
+            plugin.enabled &&
+            plugin.hooks.any { it.equals(hook, ignoreCase = true) } &&
+            plugin.disabledHooks.none { it.equals(hook, ignoreCase = true) }
+
     override fun onResolve(url: String): String {
+        if (!_allExtensionsEnabled.value) return url
         var current = url
-        val active = _plugins.value.filter { it.enabled && it.hooks.contains("resolve") }
+        val active = _plugins.value.filter { isHookActive(it, "resolve") }
         for (plugin in active) {
             for (rule in plugin.resolveRewrites) {
                 runCatching {
@@ -556,21 +855,26 @@ class PluginLoader(
         return current
     }
 
-    override fun onFilterRules(): List<String> =
-        _plugins.value
-            .filter { it.enabled && it.hooks.contains("filter") }
+    override fun onFilterRules(): List<String> {
+        if (!_allExtensionsEnabled.value) return emptyList()
+        return _plugins.value
+            .filter { isHookActive(it, "filter") }
             .flatMap { it.blockRules }
+            .filter { isSafeBlockRule(it) }
             .distinct()
+    }
 
     fun onCustomCss(): String {
+        if (!_allExtensionsEnabled.value) return ""
         val combined = _plugins.value
-            .filter { it.enabled && it.customCss.isNotBlank() }
+            .filter { it.enabled && it.customCss.isNotBlank() && it.disabledHooks.none { h -> h.equals("style", ignoreCase = true) } }
             .joinToString("\n\n") { it.customCss }
         return combined.take(MAX_TOTAL_CSS_BYTES)
     }
 
     override fun onDownload(url: String): String? {
-        val active = _plugins.value.filter { it.enabled && it.hooks.contains("download") }
+        if (!_allExtensionsEnabled.value) return null
+        val active = _plugins.value.filter { isHookActive(it, "download") }
         for (plugin in active) {
             for (rule in plugin.resolveRewrites) {
                 if (url.startsWith(rule.matchPattern, ignoreCase = true) ||
@@ -673,10 +977,28 @@ class PluginLoader(
             }
     }
 
+    private fun isSafeBlockRule(rawRule: String): Boolean {
+        val rule = rawRule.trim()
+        val lower = rule.lowercase()
+        if (rule.length !in 4..180) return false
+        if (UNSAFE_RULE_MARKERS.any { lower.contains(it) }) return false
+        val compiled = runCatching { Regex(rule, RegexOption.IGNORE_CASE) }.getOrNull() ?: return false
+        return PROTECTED_CORE_URLS.none { compiled.containsMatchIn(it) }
+    }
+
+    private fun isCorruptedHtmlPlugin(p: PluginInfo): Boolean {
+        if (p.isBuiltInSample) return false
+        if (looksLikeHtmlDocument(p.scriptPreview)) return true
+        val entryLower = p.entryFile.lowercase()
+        if (entryLower.endsWith(".git") || entryLower.endsWith(".html") || entryLower.endsWith(".htm")) return true
+        val badRuleCount = p.blockRules.count { !isSafeBlockRule(it) }
+        return p.blockRules.isNotEmpty() && badRuleCount >= 3 && badRuleCount * 2 >= p.blockRules.size
+    }
+
     private fun extractLineRules(text: String, blockRules: MutableList<String>) {
         text.lineSequence().take(5000).forEach { rawLine ->
             val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!") || line.startsWith("//") || line.startsWith("[")) {
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!") || line.startsWith("//") || line.startsWith("[") || line.startsWith("<")) {
                 return@forEach
             }
             val normalized = when {
@@ -686,8 +1008,11 @@ class PluginLoader(
                     line.removePrefix("||").substringBefore('^').substringBefore('$').trim()
                 else -> line.substringBefore(" #").trim()
             }
-            if (normalized.length in 3..180 && !normalized.contains(' ')) {
-                blockRules.add(Regex.escape(normalized))
+            if (normalized.length in 4..180 && !normalized.contains(' ')) {
+                val escaped = Regex.escape(normalized)
+                if (isSafeBlockRule(escaped)) {
+                    blockRules.add(escaped)
+                }
             }
         }
     }
@@ -702,10 +1027,28 @@ class PluginLoader(
         }
     }
 
+    private fun loadSettings() {
+        if (!settingsFile.exists()) return
+        runCatching {
+            val obj = JSONObject(settingsFile.readText())
+            _allExtensionsEnabled.value = obj.optBoolean("allExtensionsEnabled", true)
+        }
+    }
+
+    private fun persistSettings() {
+        runCatching {
+            settingsFile.writeText(
+                JSONObject().put("allExtensionsEnabled", _allExtensionsEnabled.value).toString(),
+            )
+        }
+    }
+
     private fun loadPersistedPlugins() {
         if (!registryFile.exists()) return
         runCatching {
             val arr = JSONArray(registryFile.readText())
+            var removedCount = 0
+            var cleanedRules = false
             val loaded = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -723,29 +1066,48 @@ class PluginLoader(
                             )
                         }
                     }
-                    add(
-                        PluginInfo(
-                            id = o.optString("id"),
-                            name = o.optString("name"),
-                            version = o.optString("version", "1.0.0"),
-                            author = o.optString("author", "Community"),
-                            description = o.optString("description"),
-                            entryFile = o.optString("entryFile", "main.js"),
-                            hooks = o.optJSONArray("hooks").toStringList(),
-                            enabled = o.optBoolean("enabled", true),
-                            isBuiltInSample = o.optBoolean("isBuiltInSample", false),
-                            blockRules = o.optJSONArray("blockRules").toStringList(),
-                            resolveRewrites = rewrites,
-                            downloadSchemes = o.optJSONArray("downloadSchemes").toStringList(),
-                            customCss = o.optString("customCss"),
-                            scriptPreview = o.optString("scriptPreview"),
-                            installDirPath = o.optString("installDirPath"),
-                            installedAtMs = o.optLong("installedAtMs", System.currentTimeMillis()),
-                        ),
+                    val rawPlugin = PluginInfo(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        version = o.optString("version", "1.0.0"),
+                        author = o.optString("author", "Community"),
+                        description = o.optString("description"),
+                        entryFile = o.optString("entryFile", "main.js"),
+                        hooks = o.optJSONArray("hooks").toStringList(),
+                        enabled = o.optBoolean("enabled", true),
+                        isBuiltInSample = o.optBoolean("isBuiltInSample", false),
+                        blockRules = o.optJSONArray("blockRules").toStringList(),
+                        resolveRewrites = rewrites,
+                        downloadSchemes = o.optJSONArray("downloadSchemes").toStringList(),
+                        customCss = o.optString("customCss"),
+                        scriptPreview = o.optString("scriptPreview"),
+                        installDirPath = o.optString("installDirPath"),
+                        sourceUrl = o.optString("sourceUrl"),
+                        disabledHooks = o.optJSONArray("disabledHooks").toStringList(),
+                        installedAtMs = o.optLong("installedAtMs", System.currentTimeMillis()),
                     )
+                    if (isCorruptedHtmlPlugin(rawPlugin)) {
+                        removedCount += 1
+                        if (rawPlugin.installDirPath.isNotBlank()) {
+                            val dir = File(rawPlugin.installDirPath)
+                            if (dir.exists() && dir.canonicalPath.startsWith(pluginsRootDir.canonicalPath + File.separator)) {
+                                dir.deleteRecursively()
+                            }
+                        }
+                        continue
+                    }
+                    val filteredRules = rawPlugin.blockRules.filter { isSafeBlockRule(it) }
+                    if (filteredRules.size != rawPlugin.blockRules.size) cleanedRules = true
+                    add(rawPlugin.copy(blockRules = filteredRules))
                 }
             }
             _plugins.value = loaded
+            if (removedCount > 0 || cleanedRules) {
+                persistRegistry()
+                if (removedCount > 0) {
+                    _lastHookLog.value = "Cleaned $removedCount invalid HTML import(s) that could block downloads"
+                }
+            }
         }
     }
 
@@ -779,6 +1141,8 @@ class PluginLoader(
                         .put("customCss", p.customCss)
                         .put("scriptPreview", p.scriptPreview)
                         .put("installDirPath", p.installDirPath)
+                        .put("sourceUrl", p.sourceUrl)
+                        .put("disabledHooks", JSONArray(p.disabledHooks))
                         .put("installedAtMs", p.installedAtMs),
                 )
             }

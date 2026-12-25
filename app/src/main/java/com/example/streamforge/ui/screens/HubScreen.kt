@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +92,7 @@ import com.example.streamforge.model.DownloadQuality
 import com.example.streamforge.model.DownloadStatus
 import com.example.streamforge.model.HistoryEntry
 import com.example.streamforge.model.PluginInfo
+import com.example.streamforge.model.PluginRuleRewrite
 import com.example.streamforge.model.StorageMode
 import com.example.streamforge.model.ToolbarAction
 import com.example.streamforge.model.ToolbarPosition
@@ -111,7 +115,9 @@ fun HubScreen(
     torrentServerRunning: Boolean,
     torrentServerPort: Int?,
     plugins: List<PluginInfo>,
+    allExtensionsEnabled: Boolean,
     lastHookLog: String?,
+    extensionTestResult: String?,
     downloads: List<DownloadItem>,
     adBlockStats: AdBlockStats,
     customRules: List<String>,
@@ -143,7 +149,19 @@ fun HubScreen(
     onImportPlugin: (Uri) -> Unit,
     onImportPluginUrl: (String) -> Unit,
     onInstallSamplePlugin: () -> Unit,
+    onSetAllExtensionsEnabled: (Boolean) -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
+    onTogglePluginHook: (String, String, Boolean) -> Unit,
+    onUpdatePluginDetails: (String, String, String, String) -> Unit,
+    onAddPluginFilterRule: (String, String) -> Unit,
+    onRemovePluginFilterRule: (String, String) -> Unit,
+    onAddPluginRewriteRule: (String, String, String, String) -> Unit,
+    onRemovePluginRewriteRule: (String, PluginRuleRewrite) -> Unit,
+    onUpdatePluginFromSource: (String) -> Unit,
+    onCleanBrokenExtensions: () -> Unit,
+    onClearAllExtensions: () -> Unit,
+    onSyncExtensionsNow: () -> Unit,
+    onTestExtensionUrl: (String) -> Unit,
     onRemovePlugin: (String) -> Unit,
     onEnqueueDownload: (String) -> Unit,
     onEnqueueBulkDownloads: (String) -> Unit,
@@ -342,11 +360,25 @@ fun HubScreen(
             )
             HubSubTab.PLUGINS -> PluginsSection(
                 plugins = plugins,
+                allExtensionsEnabled = allExtensionsEnabled,
                 lastHookLog = lastHookLog,
+                extensionTestResult = extensionTestResult,
                 onImportPlugin = onImportPlugin,
                 onImportPluginUrl = onImportPluginUrl,
                 onInstallSamplePlugin = onInstallSamplePlugin,
+                onSetAllExtensionsEnabled = onSetAllExtensionsEnabled,
                 onTogglePlugin = onTogglePlugin,
+                onTogglePluginHook = onTogglePluginHook,
+                onUpdatePluginDetails = onUpdatePluginDetails,
+                onAddPluginFilterRule = onAddPluginFilterRule,
+                onRemovePluginFilterRule = onRemovePluginFilterRule,
+                onAddPluginRewriteRule = onAddPluginRewriteRule,
+                onRemovePluginRewriteRule = onRemovePluginRewriteRule,
+                onUpdatePluginFromSource = onUpdatePluginFromSource,
+                onCleanBrokenExtensions = onCleanBrokenExtensions,
+                onClearAllExtensions = onClearAllExtensions,
+                onSyncExtensionsNow = onSyncExtensionsNow,
+                onTestExtensionUrl = onTestExtensionUrl,
                 onRemovePlugin = onRemovePlugin,
             )
             HubSubTab.DOWNLOADS -> DownloadsSection(
@@ -400,19 +432,53 @@ fun HubScreen(
 @Composable
 private fun PluginsSection(
     plugins: List<PluginInfo>,
+    allExtensionsEnabled: Boolean,
     lastHookLog: String?,
+    extensionTestResult: String?,
     onImportPlugin: (Uri) -> Unit,
     onImportPluginUrl: (String) -> Unit,
     onInstallSamplePlugin: () -> Unit,
+    onSetAllExtensionsEnabled: (Boolean) -> Unit,
     onTogglePlugin: (String, Boolean) -> Unit,
+    onTogglePluginHook: (String, String, Boolean) -> Unit,
+    onUpdatePluginDetails: (String, String, String, String) -> Unit,
+    onAddPluginFilterRule: (String, String) -> Unit,
+    onRemovePluginFilterRule: (String, String) -> Unit,
+    onAddPluginRewriteRule: (String, String, String, String) -> Unit,
+    onRemovePluginRewriteRule: (String, PluginRuleRewrite) -> Unit,
+    onUpdatePluginFromSource: (String) -> Unit,
+    onCleanBrokenExtensions: () -> Unit,
+    onClearAllExtensions: () -> Unit,
+    onSyncExtensionsNow: () -> Unit,
+    onTestExtensionUrl: (String) -> Unit,
     onRemovePlugin: (String) -> Unit,
 ) {
     var extensionUrlInput by remember { mutableStateOf("") }
+    var testUrlInput by remember { mutableStateOf("") }
+    var managingPluginId by remember { mutableStateOf<String?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+
     val pluginPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) onImportPlugin(uri)
     }
+
+    val activeExtensionsCount = if (allExtensionsEnabled) plugins.count { it.enabled } else 0
+    val activeRulesCount = if (allExtensionsEnabled) {
+        plugins.filter { it.enabled && it.disabledHooks.none { h -> h.equals("filter", true) } }
+            .sumOf { it.blockRules.size }
+    } else 0
+    val activeRewritesCount = if (allExtensionsEnabled) {
+        plugins.filter { p ->
+            p.enabled &&
+                (p.disabledHooks.none { h -> h.equals("resolve", true) } ||
+                    p.disabledHooks.none { h -> h.equals("download", true) })
+        }.sumOf { it.resolveRewrites.size }
+    } else 0
+    val activeCssCount = if (allExtensionsEnabled) {
+        plugins.count { it.enabled && it.customCss.isNotBlank() && it.disabledHooks.none { h -> h.equals("style", true) } }
+    } else 0
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -421,7 +487,97 @@ private fun PluginsSection(
     ) {
         item {
             Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Extension Controls",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = if (allExtensionsEnabled) {
+                                    "Running declaratively alongside built-in AdBlock"
+                                } else {
+                                    "Paused — built-in AdBlock stays ON"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = allExtensionsEnabled,
+                            onCheckedChange = onSetAllExtensionsEnabled,
+                            modifier = Modifier.testTag("extensions_master_switch"),
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        StatusPill(text = "$activeExtensionsCount ACTIVE", color = MaterialTheme.colorScheme.primary)
+                        StatusPill(text = "$activeRulesCount RULES", color = MaterialTheme.colorScheme.tertiary)
+                        StatusPill(text = "$activeRewritesCount ROUTES", color = MaterialTheme.colorScheme.secondary)
+                        StatusPill(text = "$activeCssCount CSS", color = MaterialTheme.colorScheme.primary)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onSyncExtensionsNow,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("extensions_sync_btn"),
+                        ) {
+                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sync", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onCleanBrokenExtensions,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("extensions_clean_btn"),
+                        ) {
+                            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clean", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { showClearConfirm = true },
+                            enabled = plugins.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("extensions_clear_btn"),
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -437,7 +593,7 @@ private fun PluginsSection(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Extensions safe mode: import a .zip, .sfplugin, .json, .css, .js rules, .txt, .hosts file, or paste an https:// link. WebExtension CSS themes, filter rules & URL rewrites apply instantly. Executables (.dex, .jar, .so, .apk) are blocked.",
+                        text = "Supports .zip, .sfplugin, .css, .json, .js rules, .txt, .hosts & GitHub repo links. HTML store pages and executables (.dex, .jar, .so, .apk) are blocked automatically so playback & auto-downloads stay safe.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
@@ -476,7 +632,7 @@ private fun PluginsSection(
                         OutlinedTextField(
                             value = extensionUrlInput,
                             onValueChange = { extensionUrlInput = it },
-                            placeholder = { Text("https://.../extension.zip or .css", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            placeholder = { Text("https://.../ext.zip, .css, or github repo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             shape = RoundedCornerShape(12.dp),
@@ -536,6 +692,56 @@ private fun PluginsSection(
             }
         }
 
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Test URL Against Extensions",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = testUrlInput,
+                            onValueChange = { testUrlInput = it },
+                            placeholder = { Text("https://... or plugin://...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("extension_test_url_input"),
+                        )
+                        OutlinedButton(
+                            onClick = { onTestExtensionUrl(testUrlInput) },
+                            enabled = testUrlInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.testTag("extension_test_url_btn"),
+                        ) {
+                            Text("Test", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (!extensionTestResult.isNullOrBlank()) {
+                        Text(
+                            text = extensionTestResult,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
+            }
+        }
+
         if (!lastHookLog.isNullOrBlank()) {
             item {
                 Surface(
@@ -558,7 +764,7 @@ private fun PluginsSection(
                 EmptyStateCard(
                     icon = Icons.Filled.Extension,
                     title = "No extensions installed",
-                    message = "Paste an https:// extension link, import a .zip / .sfplugin / .css / .json / .js / .hosts file, or try the built-in CleanStream Shield sample.",
+                    message = "Paste a direct file or GitHub repo link, import a .zip / .sfplugin / .css / .json / .js / .hosts file, or try the CleanStream Shield sample.",
                     accent = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -578,11 +784,15 @@ private fun PluginsSection(
                                 Text(
                                     text = "${plugin.name} v${plugin.version}",
                                     style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "by ${plugin.author} • ${plugin.entryFile}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Switch(
@@ -590,13 +800,6 @@ private fun PluginsSection(
                                 onCheckedChange = { onTogglePlugin(plugin.id, it) },
                                 modifier = Modifier.testTag("plugin_switch_${plugin.id}"),
                             )
-                            IconButton(onClick = { onRemovePlugin(plugin.id) }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "Remove plugin",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                         }
                         if (plugin.description.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
@@ -604,6 +807,8 @@ private fun PluginsSection(
                                 text = plugin.description,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -611,22 +816,82 @@ private fun PluginsSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            plugin.hooks.forEach { hook ->
-                                StatusPill(text = "HOOK: $hook", color = MaterialTheme.colorScheme.primary)
+                            val originLabel = when {
+                                plugin.isBuiltInSample -> "SAMPLE"
+                                plugin.sourceUrl.isNotBlank() -> "LINK"
+                                else -> "LOCAL"
                             }
-                            StatusPill(
-                                text = "${plugin.blockRules.size} RULES",
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
+                            StatusPill(text = originLabel, color = MaterialTheme.colorScheme.secondary)
+                            StatusPill(text = "${plugin.blockRules.size} RULES", color = MaterialTheme.colorScheme.tertiary)
+                            if (plugin.resolveRewrites.isNotEmpty()) {
+                                StatusPill(text = "${plugin.resolveRewrites.size} ROUTES", color = MaterialTheme.colorScheme.primary)
+                            }
                             if (plugin.customCss.isNotBlank()) {
-                                StatusPill(
-                                    text = "CSS",
-                                    color = MaterialTheme.colorScheme.secondary,
+                                StatusPill(text = "CSS", color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        if (plugin.hooks.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                plugin.hooks.distinct().forEach { hook ->
+                                    val hookActive = plugin.disabledHooks.none { it.equals(hook, ignoreCase = true) }
+                                    FilterChip(
+                                        selected = hookActive,
+                                        onClick = { onTogglePluginHook(plugin.id, hook, !hookActive) },
+                                        label = { Text(hook.uppercase(), maxLines = 1) },
+                                        modifier = Modifier.testTag("plugin_hook_${plugin.id}_${hook}"),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { managingPluginId = plugin.id },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("plugin_manage_btn_${plugin.id}"),
+                            ) {
+                                Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Manage", maxLines = 1, softWrap = false)
+                            }
+                            if (plugin.sourceUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onUpdatePluginFromSource(plugin.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("plugin_update_btn_${plugin.id}"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Update", maxLines = 1, softWrap = false)
+                                }
+                            }
+                            IconButton(
+                                onClick = { onRemovePlugin(plugin.id) },
+                                modifier = Modifier.testTag("plugin_remove_btn_${plugin.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Remove extension",
+                                    tint = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
                         if (plugin.scriptPreview.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(6.dp))
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                 shape = RoundedCornerShape(10.dp),
@@ -636,7 +901,7 @@ private fun PluginsSection(
                                     text = plugin.scriptPreview,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 5,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(10.dp),
                                 )
@@ -646,6 +911,59 @@ private fun PluginsSection(
                 }
             }
         }
+    }
+
+    val managingPlugin = managingPluginId?.let { id -> plugins.firstOrNull { it.id == id } }
+    if (managingPlugin != null) {
+        ExtensionManagerDialog(
+            plugin = managingPlugin,
+            onDismiss = { managingPluginId = null },
+            onSaveDetails = { newName, newDesc, newCss ->
+                onUpdatePluginDetails(managingPlugin.id, newName, newDesc, newCss)
+            },
+            onToggleHook = { hook, enabled ->
+                onTogglePluginHook(managingPlugin.id, hook, enabled)
+            },
+            onAddFilterRule = { rule ->
+                onAddPluginFilterRule(managingPlugin.id, rule)
+            },
+            onRemoveFilterRule = { rule ->
+                onRemovePluginFilterRule(managingPlugin.id, rule)
+            },
+            onAddRewriteRule = { match, replace, label ->
+                onAddPluginRewriteRule(managingPlugin.id, match, replace, label)
+            },
+            onRemoveRewriteRule = { rw ->
+                onRemovePluginRewriteRule(managingPlugin.id, rw)
+            },
+            onUpdateFromSource = {
+                onUpdatePluginFromSource(managingPlugin.id)
+            },
+        )
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear all extensions?") },
+            text = { Text("This removes all installed extensions and custom rules. Built-in AdBlock stays enabled.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearAllExtensions()
+                    },
+                    modifier = Modifier.testTag("extensions_clear_confirm_btn"),
+                ) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

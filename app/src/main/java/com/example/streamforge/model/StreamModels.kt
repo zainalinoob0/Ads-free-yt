@@ -174,6 +174,8 @@ data class PluginInfo(
     val customCss: String = "",
     val scriptPreview: String = "",
     val installDirPath: String = "",
+    val sourceUrl: String = "",
+    val disabledHooks: List<String> = emptyList(),
     val installedAtMs: Long = System.currentTimeMillis(),
 )
 

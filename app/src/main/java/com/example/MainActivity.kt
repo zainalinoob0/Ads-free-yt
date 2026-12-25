@@ -495,7 +495,9 @@ private fun StreamForgeRoot(
     val serverPort by viewModel.torrentServerPort.collectAsStateWithLifecycle()
     val serverRunning by viewModel.torrentServerRunning.collectAsStateWithLifecycle()
     val plugins by viewModel.plugins.collectAsStateWithLifecycle()
+    val allExtensionsEnabled by viewModel.allExtensionsEnabled.collectAsStateWithLifecycle()
     val lastHookLog by viewModel.lastHookLog.collectAsStateWithLifecycle()
+    val extensionTestResult by viewModel.extensionTestResult.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val authAccount by viewModel.authAccount.collectAsStateWithLifecycle()
@@ -895,7 +897,9 @@ private fun StreamForgeRoot(
                         torrentServerRunning = serverRunning,
                         torrentServerPort = serverPort,
                         plugins = plugins,
+                        allExtensionsEnabled = allExtensionsEnabled,
                         lastHookLog = lastHookLog,
+                        extensionTestResult = extensionTestResult,
                         downloads = downloads,
                         adBlockStats = adBlockStats,
                         customRules = customRules,
@@ -958,7 +962,19 @@ private fun StreamForgeRoot(
                         onImportPlugin = viewModel::importSfPlugin,
                         onImportPluginUrl = viewModel::importExtensionFromUrl,
                         onInstallSamplePlugin = viewModel::installSamplePlugin,
+                        onSetAllExtensionsEnabled = viewModel::setAllExtensionsEnabled,
                         onTogglePlugin = viewModel::togglePlugin,
+                        onTogglePluginHook = viewModel::togglePluginHook,
+                        onUpdatePluginDetails = viewModel::updatePluginDetails,
+                        onAddPluginFilterRule = viewModel::addPluginFilterRule,
+                        onRemovePluginFilterRule = viewModel::removePluginFilterRule,
+                        onAddPluginRewriteRule = viewModel::addPluginRewriteRule,
+                        onRemovePluginRewriteRule = viewModel::removePluginRewriteRule,
+                        onUpdatePluginFromSource = viewModel::updatePluginFromSource,
+                        onCleanBrokenExtensions = viewModel::cleanBrokenExtensions,
+                        onClearAllExtensions = viewModel::clearAllExtensions,
+                        onSyncExtensionsNow = viewModel::syncExtensionsNow,
+                        onTestExtensionUrl = viewModel::testExtensionUrl,
                         onRemovePlugin = viewModel::removePlugin,
                         onEnqueueDownload = { url ->
                             requestNotificationsIfNeeded()

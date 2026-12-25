@@ -16,6 +16,7 @@ import com.example.streamforge.model.DownloadStatus
 import com.example.streamforge.model.HistoryEntry
 import com.example.streamforge.model.MediaLaunchRequest
 import com.example.streamforge.model.PluginInfo
+import com.example.streamforge.model.PluginRuleRewrite
 import com.example.streamforge.model.RssChannel
 import com.example.streamforge.model.RssVideoItem
 import com.example.streamforge.model.SourceType
@@ -94,7 +95,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     val torrentServerPort: StateFlow<Int?> = torrentEngine.serverPort
     val torrentServerRunning: StateFlow<Boolean> = torrentEngine.serverRunning
     val plugins: StateFlow<List<PluginInfo>> = pluginLoader.plugins
+    val allExtensionsEnabled: StateFlow<Boolean> = pluginLoader.allExtensionsEnabled
     val lastHookLog: StateFlow<String?> = pluginLoader.lastHookLog
+    private val _extensionTestResult = MutableStateFlow<String?>(null)
+    val extensionTestResult: StateFlow<String?> = _extensionTestResult.asStateFlow()
     val adBlockInterceptor get() = adBlock
     val downloads: StateFlow<List<DownloadItem>> = downloadManager.downloads
     val accounts: StateFlow<List<AuthAccount>> = googleAuth.accounts
@@ -619,6 +623,95 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         _statusBanner.value = "Installed CleanStream Shield sample extension"
     }
 
+    fun setAllExtensionsEnabled(enabled: Boolean) {
+        pluginLoader.setAllExtensionsEnabled(enabled)
+        _youtubeReloadToken.value += 1
+        _musicReloadToken.value += 1
+        _statusBanner.value = if (enabled) "Extensions active" else "All extensions paused (AdBlock still ON)"
+    }
+
+    fun togglePluginHook(id: String, hook: String, enabled: Boolean) {
+        pluginLoader.togglePluginHook(id, hook, enabled)
+        if (hook.equals("style", ignoreCase = true)) {
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+        }
+    }
+
+    fun updatePluginDetails(id: String, name: String, description: String, customCss: String) {
+        val oldCss = pluginLoader.plugins.value.firstOrNull { it.id == id }?.customCss.orEmpty()
+        pluginLoader.updatePluginDetails(id, name, description, customCss)
+        if (oldCss != customCss.trim()) {
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+        }
+        _statusBanner.value = "Saved extension changes"
+    }
+
+    fun addPluginFilterRule(id: String, rule: String) {
+        pluginLoader.addPluginFilterRule(id, rule)
+            .onSuccess { _statusBanner.value = "Added extension filter rule" }
+            .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid filter rule" }
+    }
+
+    fun removePluginFilterRule(id: String, rule: String) {
+        pluginLoader.removePluginFilterRule(id, rule)
+    }
+
+    fun addPluginRewriteRule(id: String, matchPattern: String, replaceWith: String, label: String) {
+        pluginLoader.addPluginRewriteRule(id, matchPattern, replaceWith, label)
+            .onSuccess { _statusBanner.value = "Added URL rewrite route" }
+            .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid rewrite rule" }
+    }
+
+    fun removePluginRewriteRule(id: String, rewrite: PluginRuleRewrite) {
+        pluginLoader.removePluginRewriteRule(id, rewrite)
+    }
+
+    fun updatePluginFromSource(id: String) {
+        viewModelScope.launch {
+            pluginLoader.updatePluginFromSource(id)
+                .onSuccess { p ->
+                    if (p.customCss.isNotBlank()) {
+                        _youtubeReloadToken.value += 1
+                        _musicReloadToken.value += 1
+                    }
+                    _statusBanner.value = "Updated '${p.name}' v${p.version}"
+                }
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Failed to update extension" }
+        }
+    }
+
+    fun cleanBrokenExtensions() {
+        val count = pluginLoader.removeBrokenOrEmptyPlugins()
+        _statusBanner.value = if (count > 0) {
+            "Cleaned $count broken/empty extension(s)"
+        } else {
+            "All installed extensions are clean"
+        }
+    }
+
+    fun clearAllExtensions() {
+        val hadCss = pluginLoader.plugins.value.any { it.customCss.isNotBlank() }
+        pluginLoader.clearAllPlugins()
+        if (hadCss) {
+            _youtubeReloadToken.value += 1
+            _musicReloadToken.value += 1
+        }
+        _statusBanner.value = "Cleared all extensions"
+    }
+
+    fun syncExtensionsNow() {
+        pluginLoader.syncNow()
+        _youtubeReloadToken.value += 1
+        _musicReloadToken.value += 1
+        _statusBanner.value = "Synced extensions & refreshed rules"
+    }
+
+    fun testExtensionUrl(rawUrl: String) {
+        _extensionTestResult.value = pluginLoader.testUrlAgainstExtensions(rawUrl)
+    }
+
     fun togglePlugin(id: String, enabled: Boolean) {
         val hasCss = pluginLoader.plugins.value.firstOrNull { it.id == id }?.customCss?.isNotBlank() == true
         pluginLoader.togglePlugin(id, enabled)
@@ -923,18 +1016,39 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         autoDownloadSingle(rawUrl, announce = true)
     }
 
+    private fun isAdVideoUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.lowercase()
+        return lower.contains("googleadservices") ||
+            lower.contains("doubleclick") ||
+            lower.contains("pagead") ||
+            lower.contains("adurl=") ||
+            lower.contains("ad_type=") ||
+            lower.contains("/aclk") ||
+            lower.contains("youtube.com/ads")
+    }
+
     fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
-        val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
-        val videoEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
-        val shortEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
         val manualSync = pendingManualSyncFeedback
         pendingManualSyncFeedback = false
 
+        val cleanUrls = urls.filterNot { isAdVideoUrl(it) }
+        if (cleanUrls.isEmpty()) {
+            if (manualSync) {
+                _statusBanner.value = "No downloadable videos or Shorts found on this page — open YouTube Home or Shorts and scroll"
+            }
+            return
+        }
+
+        val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val videoEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
+        val shortEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
+
         var dispatched = 0
-        for (rawUrl in urls) {
+        for (rawUrl in cleanUrls) {
             val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
+            pendingCount.incrementAndGet()
             val started = autoDownloadSingle(
                 rawUrl = rawUrl,
                 announce = false,
@@ -951,17 +1065,18 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     }
                     if (pendingCount.decrementAndGet() == 0 && (videoEnqueued.get() + shortEnqueued.get()) == 0 && manualSync) {
-                        _statusBanner.value = "No downloadable videos or Shorts found on this page right now"
+                        _statusBanner.value = "No new playable videos found on this page — try scrolling the YouTube feed"
                     }
                 },
             )
             if (started) {
-                pendingCount.incrementAndGet()
                 dispatched += 1
+            } else {
+                pendingCount.decrementAndGet()
             }
         }
         if (dispatched == 0 && manualSync) {
-            _statusBanner.value = "No new items to download from this page"
+            _statusBanner.value = "All videos on this page were already saved or unavailable — scroll the YouTube feed for more"
         }
     }
 
@@ -994,6 +1109,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     ): Boolean {
         val prefs = preferences.value
         if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return false
+        if (isAdVideoUrl(rawUrl)) return false
         val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
         if (isShortUrl && !prefs.autoDownloadShorts) return false
         if (!isShortUrl && !prefs.autoDownloadVideos) return false
@@ -1031,6 +1147,12 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             autoResolveSemaphore.withPermit {
                 val result = innerTube.player(vid)
                 result.onSuccess { info ->
+                    val titleLower = info.title.trim().lowercase()
+                    if (titleLower == "sponsored" || titleLower == "advertisement" || titleLower.startsWith("sponsored ad")) {
+                        autoUnavailableVideoIds.add(vid)
+                        onFinished?.invoke(false)
+                        return@onSuccess
+                    }
                     val dlQuality = prefs.autoDownloadQuality
                     val isAudioMode = dlQuality.audioOnly
                     val cap = dlQuality.maxHeight
