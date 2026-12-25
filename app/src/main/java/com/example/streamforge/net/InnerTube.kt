@@ -22,6 +22,10 @@ class InnerTube(
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val resolveHttpClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
 
     companion object {
         const val ANDROID_USER_AGENT = "com.google.android.youtube/20.10.38 (Linux; U; Android 14)"
@@ -95,7 +99,7 @@ class InnerTube(
         return JSONObject().put("client", client)
     }
 
-    suspend fun player(videoId: String): Result<VideoInfo> = withContext(Dispatchers.IO) {
+    suspend fun player(videoId: String, includeSponsors: Boolean = true): Result<VideoInfo> = withContext(Dispatchers.IO) {
         runCatching {
             var lastRoot: JSONObject? = null
             var bestFormats: List<VideoFormat> = emptyList()
@@ -116,7 +120,7 @@ class InnerTube(
                     .build()
 
                 val respResult = runCatching {
-                    httpClient.newCall(request).execute().use { response ->
+                    resolveHttpClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
                             error("InnerTube player HTTP ${response.code}")
                         }
@@ -155,7 +159,7 @@ class InnerTube(
             val thumbUrl = pickBestThumbnail(details?.optJSONObject("thumbnail"))
                 .ifEmpty { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
 
-            val sponsors = fetchSponsorSegments(videoId)
+            val sponsors = if (includeSponsors) fetchSponsorSegments(videoId) else emptyList()
 
             VideoInfo(
                 videoId = videoId,

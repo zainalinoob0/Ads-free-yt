@@ -550,7 +550,9 @@ class DownloadManager(
                             } else {
                                 "HTTP $code ${res.message}"
                             }
-                            error(lastErr)
+                            if (code != 403) {
+                                error(lastErr)
+                            }
                         }
                     }
                 }

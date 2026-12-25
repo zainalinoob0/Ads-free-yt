@@ -219,9 +219,12 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val autoQueuedVideoIds = mutableSetOf<String>()
     private val autoOversizedVideoIds = mutableSetOf<String>()
     private val autoUnavailableVideoIds = mutableSetOf<String>()
-    private val autoResolveSemaphore = Semaphore(3)
+    private val autoResolveSemaphore = Semaphore(5)
     private var storageCapNotified = false
+    @Volatile
     private var pendingManualSyncFeedback = false
+    @Volatile
+    private var forceManualDownloadScan = false
 
     val curatedStreams: List<CuratedSampleStream> = listOf(
         CuratedSampleStream(
@@ -1237,8 +1240,10 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun autoDownloadRecommended(urls: List<String>) {
         val prefs = preferences.value
-        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return
-        val manualSync = pendingManualSyncFeedback
+        val forceScan = forceManualDownloadScan
+        forceManualDownloadScan = false
+        if ((!prefs.autoOfflineDownloadEnabled && !forceScan) || prefs.offlineModeEnabled) return
+        val manualSync = pendingManualSyncFeedback || forceScan
         pendingManualSyncFeedback = false
 
         val cleanUrls = urls
@@ -1253,6 +1258,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
         val detectedTotal = cleanUrls.size
         val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val checkedCount = java.util.concurrent.atomic.AtomicInteger(0)
         val videoEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
         val shortEnqueued = java.util.concurrent.atomic.AtomicInteger(0)
         val unavailableCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1272,7 +1278,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             val result = autoDownloadSingle(
                 rawUrl = rawUrl,
                 announce = false,
+                ignorePrefGate = forceScan,
                 onFinished = { outcome ->
+                    val checkedNow = checkedCount.incrementAndGet()
                     when (outcome) {
                         AutoFinishOutcome.QUEUED -> {
                             val vTotal = if (isShortUrl) videoEnqueued.get() else videoEnqueued.incrementAndGet()
@@ -1282,7 +1290,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                                 if (sTotal > 0) add("$sTotal Short${if (sTotal == 1) "" else "s"}")
                             }
                             if (parts.isNotEmpty()) {
-                                _statusBanner.value = "Detected $detectedTotal • Downloading ${parts.joinToString(" & ")}"
+                                _statusBanner.value = "Downloading ${parts.joinToString(" & ")} ($checkedNow/$detectedTotal checked)"
                             }
                         }
                         AutoFinishOutcome.SPONSORED -> sponsoredCount.incrementAndGet()
@@ -1290,7 +1298,11 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                         AutoFinishOutcome.UNAVAILABLE -> unavailableCount.incrementAndGet()
                         AutoFinishOutcome.ERROR -> errorCount.incrementAndGet()
                     }
-                    if (pendingCount.decrementAndGet() == 0 && (videoEnqueued.get() + shortEnqueued.get()) == 0 && manualSync) {
+                    val remaining = pendingCount.decrementAndGet()
+                    val totalStarted = videoEnqueued.get() + shortEnqueued.get()
+                    if (remaining > 0 && manualSync && totalStarted == 0 && checkedNow % 4 == 0) {
+                        _statusBanner.value = "Checked $checkedNow/$detectedTotal videos — still checking streams…"
+                    } else if (remaining == 0 && totalStarted == 0 && manualSync) {
                         val reasons = buildList {
                             if (alreadySaved > 0) add("$alreadySaved already saved")
                             if (unavailableCount.get() > 0) add("${unavailableCount.get()} without direct stream")
@@ -1302,10 +1314,20 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             " • Enable Apify fallback in Downloads"
                         } else ""
                         _statusBanner.value = if (reasons.isNotEmpty()) {
-                            "Detected $detectedTotal on page — ${reasons.joinToString(", ")}$hint"
+                            "Checked all $detectedTotal — ${reasons.joinToString(", ")}$hint"
                         } else {
-                            "Detected $detectedTotal on page — no new playable streams available$hint"
+                            "Checked all $detectedTotal — no playable streams available$hint"
                         }
+                    } else if (remaining == 0 && totalStarted > 0 && manualSync) {
+                        val vFinal = videoEnqueued.get()
+                        val sFinal = shortEnqueued.get()
+                        val parts = buildList {
+                            if (vFinal > 0) add("$vFinal video${if (vFinal == 1) "" else "s"}")
+                            if (sFinal > 0) add("$sFinal Short${if (sFinal == 1) "" else "s"}")
+                        }
+                        val skipped = unavailableCount.get() + errorCount.get() + oversizedCount.get() + sponsoredCount.get()
+                        val skipSuffix = if (skipped > 0) " ($skipped skipped)" else ""
+                        _statusBanner.value = "Started ${parts.joinToString(" & ")}$skipSuffix — open Downloads to watch progress"
                     }
                 },
             )
@@ -1368,10 +1390,11 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private fun autoDownloadSingle(
         rawUrl: String,
         announce: Boolean,
+        ignorePrefGate: Boolean = false,
         onFinished: ((AutoFinishOutcome) -> Unit)? = null,
     ): AutoEnqueueResult {
         val prefs = preferences.value
-        if (!prefs.autoOfflineDownloadEnabled || prefs.offlineModeEnabled) return AutoEnqueueResult.SKIPPED_RECENT
+        if ((!prefs.autoOfflineDownloadEnabled && !ignorePrefGate) || prefs.offlineModeEnabled) return AutoEnqueueResult.SKIPPED_RECENT
         if (isAdVideoUrl(rawUrl)) return AutoEnqueueResult.SKIPPED_RECENT
         val isShortUrl = rawUrl.contains("/shorts/", ignoreCase = true)
         if (isShortUrl && !prefs.autoDownloadShorts) return AutoEnqueueResult.DISABLED_TYPE
@@ -1408,7 +1431,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
         viewModelScope.launch {
             autoResolveSemaphore.withPermit {
-                val result = innerTube.player(vid)
+                val result = innerTube.player(vid, includeSponsors = false)
                 result.onSuccess { info ->
                     val titleLower = info.title.trim().lowercase()
                     if (titleLower == "sponsored" || titleLower == "advertisement" || titleLower.startsWith("sponsored ad")) {
@@ -1927,6 +1950,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                 autoOversizedVideoIds.clear()
                 autoUnavailableVideoIds.clear()
                 pendingManualSyncFeedback = true
+                forceManualDownloadScan = true
                 val firstDispatch = com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
                     enabled = true,
                     allowVideos = currentPrefs.autoDownloadVideos,
@@ -2009,6 +2033,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         autoOversizedVideoIds.clear()
         autoUnavailableVideoIds.clear()
         pendingManualSyncFeedback = true
+        forceManualDownloadScan = true
         val dispatched = com.example.streamforge.ui.screens.ActiveWebViewController.triggerRecommendedScan(
             enabled = true,
             allowVideos = prefs.autoDownloadVideos,
