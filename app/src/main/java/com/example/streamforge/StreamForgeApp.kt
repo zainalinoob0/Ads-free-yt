@@ -5,6 +5,7 @@ import com.example.streamforge.auth.GoogleAuth
 import com.example.streamforge.data.PreferencesStore
 import com.example.streamforge.download.DownloadManager
 import com.example.streamforge.net.AdBlockInterceptor
+import com.example.streamforge.net.ApifyDownloaderClient
 import com.example.streamforge.net.InnerTube
 import com.example.streamforge.net.RssFeedClient
 import com.example.streamforge.plugins.PluginLoader
@@ -38,6 +39,8 @@ class StreamForgeApp : Application() {
         private set
     lateinit var preferencesStore: PreferencesStore
         private set
+    lateinit var apifyClient: ApifyDownloaderClient
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -57,6 +60,7 @@ class StreamForgeApp : Application() {
         downloadManager = DownloadManager(this, okHttpClient, torrentEngine, pluginLoader)
         googleAuth = GoogleAuth(this)
         preferencesStore = PreferencesStore(this)
+        apifyClient = ApifyDownloaderClient(this, okHttpClient)
     }
 
     override fun onTerminate() {

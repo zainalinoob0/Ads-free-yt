@@ -118,6 +118,7 @@ fun HubScreen(
     allExtensionsEnabled: Boolean,
     lastHookLog: String?,
     extensionTestResult: String?,
+    apifyState: ApifyUiState,
     downloads: List<DownloadItem>,
     adBlockStats: AdBlockStats,
     customRules: List<String>,
@@ -163,6 +164,11 @@ fun HubScreen(
     onSyncExtensionsNow: () -> Unit,
     onTestExtensionUrl: (String) -> Unit,
     onRemovePlugin: (String) -> Unit,
+    onSaveApifyConfig: (token: String, taskId: String, enabled: Boolean, autoFallback: Boolean) -> Unit,
+    onToggleApifyEnabled: (Boolean) -> Unit,
+    onToggleApifyAutoFallback: (Boolean) -> Unit,
+    onRefreshApifyUsage: () -> Unit,
+    onClearApifyToken: () -> Unit,
     onEnqueueDownload: (String) -> Unit,
     onEnqueueBulkDownloads: (String) -> Unit,
     onPauseDownload: (String) -> Unit,
@@ -383,7 +389,13 @@ fun HubScreen(
             )
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
+                apifyState = apifyState,
                 preferences = preferences,
+                onSaveApifyConfig = onSaveApifyConfig,
+                onToggleApifyEnabled = onToggleApifyEnabled,
+                onToggleApifyAutoFallback = onToggleApifyAutoFallback,
+                onRefreshApifyUsage = onRefreshApifyUsage,
+                onClearApifyToken = onClearApifyToken,
                 onToggleOfflineMode = onToggleOfflineMode,
                 onToggleAutoOfflineDownload = onToggleAutoOfflineDownload,
                 onToggleAutoDownloadWifiOnly = onToggleAutoDownloadWifiOnly,
@@ -971,7 +983,13 @@ private fun PluginsSection(
 @Composable
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
+    apifyState: ApifyUiState,
     preferences: AppPreferences,
+    onSaveApifyConfig: (token: String, taskId: String, enabled: Boolean, autoFallback: Boolean) -> Unit,
+    onToggleApifyEnabled: (Boolean) -> Unit,
+    onToggleApifyAutoFallback: (Boolean) -> Unit,
+    onRefreshApifyUsage: () -> Unit,
+    onClearApifyToken: () -> Unit,
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoOfflineDownload: (Boolean) -> Unit,
     onToggleAutoDownloadWifiOnly: (Boolean) -> Unit,
@@ -1192,12 +1210,27 @@ private fun DownloadsSection(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts. Restricted (HTTP 403) links are skipped without stalling the queue.",
+                        text = if (apifyState.enabled && apifyState.hasToken) {
+                            "Resumable HTTP uses .part + .meta across restarts. YouTube & Shorts links use your Apify task automatically."
+                        } else {
+                            "Resumable HTTP uses .part + .meta (ETag & byte offset) stored across restarts. Add your Apify token below to resolve YouTube & Shorts links."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+        }
+
+        item {
+            ApifySettingsCard(
+                state = apifyState,
+                onSaveConfig = onSaveApifyConfig,
+                onToggleEnabled = onToggleApifyEnabled,
+                onToggleAutoFallback = onToggleApifyAutoFallback,
+                onRefreshUsage = onRefreshApifyUsage,
+                onClearToken = onClearApifyToken,
+            )
         }
 
         item {

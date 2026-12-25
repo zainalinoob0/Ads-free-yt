@@ -498,6 +498,7 @@ private fun StreamForgeRoot(
     val allExtensionsEnabled by viewModel.allExtensionsEnabled.collectAsStateWithLifecycle()
     val lastHookLog by viewModel.lastHookLog.collectAsStateWithLifecycle()
     val extensionTestResult by viewModel.extensionTestResult.collectAsStateWithLifecycle()
+    val apifyState by viewModel.apifyState.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val authAccount by viewModel.authAccount.collectAsStateWithLifecycle()
@@ -900,6 +901,7 @@ private fun StreamForgeRoot(
                         allExtensionsEnabled = allExtensionsEnabled,
                         lastHookLog = lastHookLog,
                         extensionTestResult = extensionTestResult,
+                        apifyState = apifyState,
                         downloads = downloads,
                         adBlockStats = adBlockStats,
                         customRules = customRules,
@@ -976,6 +978,11 @@ private fun StreamForgeRoot(
                         onSyncExtensionsNow = viewModel::syncExtensionsNow,
                         onTestExtensionUrl = viewModel::testExtensionUrl,
                         onRemovePlugin = viewModel::removePlugin,
+                        onSaveApifyConfig = viewModel::saveApifyConfig,
+                        onToggleApifyEnabled = viewModel::toggleApifyEnabled,
+                        onToggleApifyAutoFallback = viewModel::toggleApifyAutoFallback,
+                        onRefreshApifyUsage = { viewModel.refreshApifyUsage(silent = false) },
+                        onClearApifyToken = viewModel::clearApifyToken,
                         onEnqueueDownload = { url ->
                             requestNotificationsIfNeeded()
                             viewModel.enqueueDownload(url)

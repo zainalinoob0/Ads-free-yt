@@ -30,6 +30,7 @@ import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.net.SourceDetector
 import com.example.streamforge.player.ExternalPlayerLauncher
 import com.example.streamforge.player.PlayerActivity
+import com.example.streamforge.ui.screens.ApifyUiState
 import com.example.streamforge.ui.screens.WebCommandEvent
 import com.example.streamforge.ui.screens.WebCommandType
 import kotlinx.coroutines.Job
@@ -87,6 +88,19 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val downloadManager = app.downloadManager
     private val googleAuth = app.googleAuth
     private val prefsStore = app.preferencesStore
+    private val apifyClient = app.apifyClient
+    private val apifyRunSemaphore = Semaphore(1)
+
+    private val _apifyState = MutableStateFlow(
+        ApifyUiState(
+            hasToken = apifyClient.hasToken(),
+            maskedToken = apifyClient.getMaskedToken(),
+            taskId = apifyClient.getTaskId(),
+            enabled = apifyClient.isEnabled(),
+            autoFallback = apifyClient.isAutoFallbackEnabled(),
+        ),
+    )
+    val apifyState: StateFlow<ApifyUiState> = _apifyState.asStateFlow()
 
     val adBlockStats: StateFlow<AdBlockStats> = adBlock.stats
     val customRules: StateFlow<List<String>> = adBlock.customRules
@@ -269,6 +283,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
         com.example.streamforge.ui.screens.ActiveWebViewController.extensionCssProvider = {
             pluginLoader.onCustomCss()
+        }
+        if (apifyClient.hasToken()) {
+            refreshApifyUsage(silent = true)
         }
         com.example.streamforge.live.LiveBroadcastService.onRecordingCompleted = { file, title ->
             downloadManager.registerCompletedLocalFile(file, title)
@@ -750,6 +767,15 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         val effectiveSaf = safTreeUri ?: if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
             prefs.customDownloadFolderUri?.let { Uri.parse(it) }
         } else null
+        if (apifyClient.isEnabled() && SourceDetector.detect(url).videoId != null) {
+            downloadWithApify(
+                rawUrl = url,
+                isShort = isShort || url.contains("/shorts/", ignoreCase = true),
+                isAudioOnly = prefs.autoDownloadQuality.audioOnly,
+                safTreeUri = effectiveSaf,
+            )
+            return
+        }
         val item = downloadManager.enqueue(
             rawUrl = url,
             title = title,
@@ -771,6 +797,171 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             "Download queued: ${item.title}"
         } else {
             "Enter a valid http(s)://, magnet:, or plugin:// link"
+        }
+    }
+
+    fun saveApifyConfig(rawToken: String, rawTaskId: String, enabled: Boolean, autoFallback: Boolean) {
+        val result = apifyClient.saveConfig(rawToken, rawTaskId, enabled, autoFallback)
+        result.onSuccess {
+            _apifyState.value = _apifyState.value.copy(
+                hasToken = apifyClient.hasToken(),
+                maskedToken = apifyClient.getMaskedToken(),
+                taskId = apifyClient.getTaskId(),
+                enabled = apifyClient.isEnabled(),
+                autoFallback = apifyClient.isAutoFallbackEnabled(),
+                isBusy = true,
+                statusMessage = "Verifying token & fetching usage…",
+                errorMessage = null,
+            )
+            refreshApifyUsage(silent = false)
+        }.onFailure { err ->
+            _apifyState.value = _apifyState.value.copy(
+                isBusy = false,
+                errorMessage = err.localizedMessage ?: "Invalid Apify configuration",
+            )
+        }
+    }
+
+    fun toggleApifyEnabled(enabled: Boolean) {
+        apifyClient.setEnabled(enabled)
+        _apifyState.value = _apifyState.value.copy(
+            enabled = apifyClient.isEnabled(),
+            autoFallback = apifyClient.isAutoFallbackEnabled(),
+        )
+        _statusBanner.value = if (enabled) "Apify API enabled for video & Short links" else "Apify API paused"
+    }
+
+    fun toggleApifyAutoFallback(enabled: Boolean) {
+        apifyClient.setAutoFallback(enabled)
+        _apifyState.value = _apifyState.value.copy(
+            autoFallback = apifyClient.isAutoFallbackEnabled(),
+        )
+        _statusBanner.value = if (enabled) {
+            "Auto-download will use Apify fallback when direct streams fail"
+        } else {
+            "Auto-download Apify fallback turned off"
+        }
+    }
+
+    fun refreshApifyUsage(silent: Boolean = false) {
+        if (!apifyClient.hasToken()) {
+            _apifyState.value = _apifyState.value.copy(
+                hasToken = false,
+                maskedToken = "",
+                enabled = false,
+                autoFallback = false,
+                usage = null,
+                isBusy = false,
+                errorMessage = if (silent) null else "Enter your Apify API token first",
+            )
+            return
+        }
+        viewModelScope.launch {
+            if (!silent) {
+                _apifyState.value = _apifyState.value.copy(
+                    isBusy = true,
+                    statusMessage = "Checking Apify account & usage…",
+                    errorMessage = null,
+                )
+            }
+            apifyClient.fetchAccountAndUsage()
+                .onSuccess { info ->
+                    _apifyState.value = _apifyState.value.copy(
+                        hasToken = true,
+                        maskedToken = apifyClient.getMaskedToken(),
+                        taskId = apifyClient.getTaskId(),
+                        enabled = apifyClient.isEnabled(),
+                        autoFallback = apifyClient.isAutoFallbackEnabled(),
+                        usage = info,
+                        isBusy = false,
+                        statusMessage = if (silent) null else "Connected as @${info.username}",
+                        errorMessage = null,
+                    )
+                    if (!silent) _statusBanner.value = "Apify connected as @${info.username}"
+                }
+                .onFailure { err ->
+                    _apifyState.value = _apifyState.value.copy(
+                        isBusy = false,
+                        statusMessage = null,
+                        errorMessage = err.localizedMessage ?: "Failed to check Apify usage",
+                    )
+                    if (!silent) _statusBanner.value = err.localizedMessage ?: "Apify check failed"
+                }
+        }
+    }
+
+    fun clearApifyToken() {
+        apifyClient.clearToken()
+        _apifyState.value = ApifyUiState(
+            hasToken = false,
+            maskedToken = "",
+            taskId = apifyClient.getTaskId(),
+            enabled = false,
+            autoFallback = false,
+            usage = null,
+            statusMessage = "Apify token removed",
+            errorMessage = null,
+        )
+        _statusBanner.value = "Apify token removed from device"
+    }
+
+    fun downloadWithApify(
+        rawUrl: String,
+        isShort: Boolean = false,
+        isAudioOnly: Boolean = false,
+        safTreeUri: Uri? = null,
+    ) {
+        if (!apifyClient.hasToken()) {
+            _statusBanner.value = "Add your Apify API token first in Downloads"
+            return
+        }
+        viewModelScope.launch {
+            _apifyState.value = _apifyState.value.copy(
+                isBusy = true,
+                statusMessage = "Running Apify task for ${if (isShort) "Short" else "video"}…",
+                errorMessage = null,
+            )
+            _statusBanner.value = "Running Apify task — this may take up to 2 minutes"
+            apifyRunSemaphore.withPermit {
+                apifyClient.resolveVideoViaTask(rawUrl, preferAudioOnly = isAudioOnly)
+                    .onSuccess { media ->
+                        val vid = SourceDetector.detect(rawUrl).videoId ?: UUID.randomUUID().toString().take(8)
+                        val prefix = if (isShort) "Short" else "Video"
+                        val stem = media.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
+                        val ext = if (media.isAudioOnly) "m4a" else "mp4"
+                        val item = downloadManager.enqueue(
+                            rawUrl = media.mediaUrl,
+                            title = "${prefix}_${stem}_${vid}.$ext",
+                            safTreeUri = safTreeUri,
+                            isShort = isShort,
+                            isAutoSaved = false,
+                            qualityLabel = media.qualityLabel.ifBlank { if (media.isAudioOnly) "Audio" else "Apify" },
+                            sourceUrl = rawUrl,
+                            thumbnailUrl = media.thumbnailUrl,
+                            durationSeconds = media.durationSeconds,
+                        )
+                        _apifyState.value = _apifyState.value.copy(
+                            isBusy = false,
+                            statusMessage = if (item != null) "Queued via Apify: ${item.title}" else null,
+                            errorMessage = if (item == null) "Returned URL could not be queued" else null,
+                        )
+                        _statusBanner.value = if (item != null) {
+                            "Queued via Apify: ${item.title}"
+                        } else {
+                            "Apify returned an invalid download link"
+                        }
+                        refreshApifyUsage(silent = true)
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: "Apify download failed"
+                        _apifyState.value = _apifyState.value.copy(
+                            isBusy = false,
+                            statusMessage = null,
+                            errorMessage = msg,
+                        )
+                        _statusBanner.value = msg
+                    }
+            }
         }
     }
 
@@ -1265,16 +1456,86 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             onFinished?.invoke(false)
                         }
                     } else {
-                        if (isSmartCapActive && info.formats.isNotEmpty()) {
-                            autoOversizedVideoIds.add(vid)
+                        val shouldTryApify = !(isSmartCapActive && info.formats.isNotEmpty()) && apifyClient.isAutoFallbackEnabled()
+                        if (shouldTryApify) {
+                            val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
+                            val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+                                prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+                            } else null
+                            val apifyRes = apifyRunSemaphore.withPermit {
+                                apifyClient.resolveVideoViaTask(rawUrl, preferAudioOnly = isAudioMode)
+                            }
+                            val queued = apifyRes.getOrNull()?.let { media ->
+                                val prefix = if (isShort) "Short" else "Video"
+                                val stem = media.title.ifBlank { info.title }
+                                    .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
+                                val ext = if (media.isAudioOnly) "m4a" else "mp4"
+                                downloadManager.enqueue(
+                                    rawUrl = media.mediaUrl,
+                                    title = "${prefix}_${stem}_${vid}.$ext",
+                                    safTreeUri = safUri,
+                                    isShort = isShort,
+                                    isAutoSaved = true,
+                                    qualityLabel = media.qualityLabel.ifBlank { if (media.isAudioOnly) "Audio" else "Apify" },
+                                    sourceUrl = rawUrl,
+                                    thumbnailUrl = media.thumbnailUrl.ifBlank { info.thumbnailUrl },
+                                    channelName = info.channelName,
+                                    durationSeconds = if (media.durationSeconds > 0L) media.durationSeconds else info.durationSeconds,
+                                )
+                            }
+                            if (queued != null) {
+                                refreshApifyUsage(silent = true)
+                                onFinished?.invoke(true)
+                            } else {
+                                autoUnavailableVideoIds.add(vid)
+                                onFinished?.invoke(false)
+                            }
                         } else {
-                            autoUnavailableVideoIds.add(vid)
+                            if (isSmartCapActive && info.formats.isNotEmpty()) {
+                                autoOversizedVideoIds.add(vid)
+                            } else {
+                                autoUnavailableVideoIds.add(vid)
+                            }
+                            onFinished?.invoke(false)
                         }
-                        onFinished?.invoke(false)
                     }
                 }.onFailure {
-                    autoUnavailableVideoIds.add(vid)
-                    onFinished?.invoke(false)
+                    if (apifyClient.isAutoFallbackEnabled()) {
+                        val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
+                        val isAudioMode = prefs.autoDownloadQuality.audioOnly
+                        val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+                            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+                        } else null
+                        val apifyRes = apifyRunSemaphore.withPermit {
+                            apifyClient.resolveVideoViaTask(rawUrl, preferAudioOnly = isAudioMode)
+                        }
+                        val queued = apifyRes.getOrNull()?.let { media ->
+                            val prefix = if (isShort) "Short" else "Video"
+                            val stem = media.title.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(56).ifEmpty { vid }
+                            val ext = if (media.isAudioOnly) "m4a" else "mp4"
+                            downloadManager.enqueue(
+                                rawUrl = media.mediaUrl,
+                                title = "${prefix}_${stem}_${vid}.$ext",
+                                safTreeUri = safUri,
+                                isShort = isShort,
+                                isAutoSaved = true,
+                                qualityLabel = media.qualityLabel.ifBlank { if (media.isAudioOnly) "Audio" else "Apify" },
+                                sourceUrl = rawUrl,
+                                thumbnailUrl = media.thumbnailUrl,
+                                durationSeconds = media.durationSeconds,
+                            )
+                        }
+                        if (queued != null) {
+                            refreshApifyUsage(silent = true)
+                            onFinished?.invoke(true)
+                        } else {
+                            autoUnavailableVideoIds.add(vid)
+                            onFinished?.invoke(false)
+                        }
+                    } else {
+                        autoUnavailableVideoIds.add(vid)
+                        onFinished?.invoke(false)
+                    }
                 }
             }
         }
