@@ -776,6 +776,11 @@ private fun StreamForgeRoot(
                 onRecommendedVideosFound = viewModel::autoDownloadRecommended,
                 onSetFocusMode = viewModel::setFocusMode,
                 onSelectCategory = viewModel::selectCategory,
+                customDownloadSites = customDownloadSites,
+                onOpenCustomDownloadSite = { siteId, mediaUrl ->
+                    requestNotificationsIfNeeded()
+                    viewModel.openCustomDownloadSiteById(siteId, mediaUrl)
+                },
                 isInPip = isInPip,
                 modifier = Modifier
                     .fillMaxSize()
@@ -1331,7 +1336,7 @@ private fun TopRightAllOptionsMenu(
                     onToggleOfflineMode()
                 },
             )
-            customDownloadSites.forEach { site ->
+            customDownloadSites.filter { it.useForManual }.forEach { site ->
                 DropdownMenuItem(
                     text = { Text("Site: ${site.name}") },
                     leadingIcon = { Icon(Icons.Filled.Language, contentDescription = null) },
@@ -1572,6 +1577,7 @@ private fun ForgeHubPane(
             },
             onOpenAccountManager = viewModel::openAccountSheet,
             onAddDownloadSite = viewModel::addCustomDownloadSite,
+            onUpdateDownloadSiteFlags = viewModel::updateCustomDownloadSiteFlags,
             onRemoveDownloadSite = viewModel::removeCustomDownloadSite,
             onOpenDownloadSite = { site -> viewModel.openCustomDownloadSite(site, currentActiveMediaUrl()) },
             onAddMagnet = viewModel::addMagnet,

@@ -150,7 +150,8 @@ fun HubScreen(
     onDownloadCurated: (CuratedSampleStream) -> Unit,
     onOpenHistory: (HistoryEntry) -> Unit,
     onOpenAccountManager: () -> Unit,
-    onAddDownloadSite: (name: String, urlTemplate: String) -> Unit,
+    onAddDownloadSite: (name: String, urlTemplate: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
+    onUpdateDownloadSiteFlags: (id: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
     onRemoveDownloadSite: (String) -> Unit,
     onOpenDownloadSite: (CustomDownloadSite) -> Unit,
     onAddMagnet: (String) -> Unit,
@@ -285,6 +286,7 @@ fun HubScreen(
             onOpenAccountManager = onOpenAccountManager,
             onOpenTool = onSelectSubTab,
             onAddDownloadSite = onAddDownloadSite,
+            onUpdateDownloadSiteFlags = onUpdateDownloadSiteFlags,
             onRemoveDownloadSite = onRemoveDownloadSite,
             onOpenDownloadSite = onOpenDownloadSite,
             onToggleDarkTheme = onToggleDarkTheme,
@@ -431,6 +433,11 @@ fun HubScreen(
                 discoveredSiteMedia = discoveredSiteMedia,
                 isScanningSite = isScanningSite,
                 preferences = preferences,
+                customDownloadSites = customDownloadSites,
+                onAddDownloadSite = onAddDownloadSite,
+                onUpdateDownloadSiteFlags = onUpdateDownloadSiteFlags,
+                onRemoveDownloadSite = onRemoveDownloadSite,
+                onOpenDownloadSite = onOpenDownloadSite,
                 onSaveApifyConfig = onSaveApifyConfig,
                 onToggleApifyEnabled = onToggleApifyEnabled,
                 onToggleApifyAutoFallback = onToggleApifyAutoFallback,
@@ -1044,6 +1051,11 @@ private fun DownloadsSection(
     discoveredSiteMedia: List<DiscoveredMediaLink>,
     isScanningSite: Boolean,
     preferences: AppPreferences,
+    customDownloadSites: List<CustomDownloadSite>,
+    onAddDownloadSite: (name: String, urlTemplate: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
+    onUpdateDownloadSiteFlags: (id: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
+    onRemoveDownloadSite: (String) -> Unit,
+    onOpenDownloadSite: (CustomDownloadSite) -> Unit,
     onSaveApifyConfig: (token: String, taskId: String, enabled: Boolean, autoFallback: Boolean) -> Unit,
     onToggleApifyEnabled: (Boolean) -> Unit,
     onToggleApifyAutoFallback: (Boolean) -> Unit,
@@ -1460,6 +1472,16 @@ private fun DownloadsSection(
                 onSaveProfile = onSaveProxyProfile,
                 onDeleteProfile = onDeleteProxyProfile,
                 onTestConnection = onTestProxyConnection,
+            )
+        }
+
+        item {
+            CustomSitesCard(
+                sites = customDownloadSites,
+                onAddSite = onAddDownloadSite,
+                onUpdateFlags = onUpdateDownloadSiteFlags,
+                onRemoveSite = onRemoveDownloadSite,
+                onOpenSite = onOpenDownloadSite,
             )
         }
 

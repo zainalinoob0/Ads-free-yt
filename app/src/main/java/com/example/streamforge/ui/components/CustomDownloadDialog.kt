@@ -38,6 +38,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,7 +69,7 @@ fun CustomDownloadDialog(
     initialAudioOnly: Boolean = false,
     customSites: List<CustomDownloadSite> = emptyList(),
     onOpenCustomSite: ((CustomDownloadSite, String) -> Unit)? = null,
-    onAddCustomSite: ((name: String, urlTemplate: String) -> Unit)? = null,
+    onAddCustomSite: ((name: String, urlTemplate: String, useForManual: Boolean, useForAuto: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirmDownload: (url: String, fileName: String, safTreeUri: Uri?) -> Unit,
     onConfirmWithFormat: ((url: String, fileName: String, safTreeUri: Uri?, selectedFormat: VideoFormat?, audioOnly: Boolean) -> Unit)? = null,
@@ -282,7 +283,7 @@ fun CustomDownloadDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        customSites.forEach { site ->
+                        customSites.filter { it.useForManual }.forEach { site ->
                             AssistChip(
                                 onClick = {
                                     onOpenCustomSite(site, videoInfo?.watchUrl ?: initialUrl)
@@ -349,29 +350,66 @@ fun CustomDownloadDialog(
     if (showAddSiteDialog && onAddCustomSite != null) {
         var siteName by remember { mutableStateOf("") }
         var siteUrl by remember { mutableStateOf("") }
+        var useForManual by remember { mutableStateOf(true) }
+        var useForAuto by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showAddSiteDialog = false },
             title = { Text("Add Download Website") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssistChip(
+                        onClick = {
+                            siteName = CustomDownloadSite.PRESET_SAVEFROM_NAME
+                            siteUrl = CustomDownloadSite.PRESET_SAVEFROM_URL
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Fill SaveFrom Example") },
+                        modifier = Modifier.testTag("dl_site_fill_savefrom"),
+                    )
                     OutlinedTextField(
                         value = siteName,
                         onValueChange = { siteName = it },
                         singleLine = true,
                         label = { Text("Website name") },
-                        placeholder = { Text("e.g. My Downloader") },
+                        placeholder = { Text("e.g. SaveFrom") },
                         modifier = Modifier.fillMaxWidth().testTag("dl_site_name_input"),
                     )
                     OutlinedTextField(
                         value = siteUrl,
                         onValueChange = { siteUrl = it },
                         singleLine = true,
-                        label = { Text("URL or template with {url}") },
-                        placeholder = { Text("https://example.com/?url={url}") },
+                        label = { Text("URL template ({url} or {id})") },
+                        placeholder = { Text("https://en1.savefrom.net/...#url={url}") },
                         modifier = Modifier.fillMaxWidth().testTag("dl_site_url_input"),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Show in 3-dot video menu", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = useForManual,
+                            onCheckedChange = { useForManual = it },
+                            modifier = Modifier.testTag("dl_site_manual_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Try during auto-download", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = useForAuto,
+                            onCheckedChange = { useForAuto = it },
+                            modifier = Modifier.testTag("dl_site_auto_switch"),
+                        )
+                    }
                     Text(
-                        text = "Tip: include {url} to send the playing video link automatically. Files clicked on the site download through AloneTube.",
+                        text = "Tip: include {url} or {id} to pass the video link automatically. Files clicked on the site download through AloneTube.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -380,7 +418,7 @@ fun CustomDownloadDialog(
             confirmButton = {
                 Button(
                     onClick = {
-                        onAddCustomSite(siteName, siteUrl)
+                        onAddCustomSite(siteName, siteUrl, useForManual, useForAuto)
                         showAddSiteDialog = false
                     },
                     enabled = siteUrl.isNotBlank(),

@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.WebAssetOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -177,7 +178,8 @@ fun SettingsHubScreen(
     onClose: () -> Unit,
     onOpenAccountManager: () -> Unit,
     onOpenTool: (HubSubTab) -> Unit,
-    onAddDownloadSite: (name: String, urlTemplate: String) -> Unit,
+    onAddDownloadSite: (name: String, urlTemplate: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
+    onUpdateDownloadSiteFlags: (id: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
     onRemoveDownloadSite: (String) -> Unit,
     onOpenDownloadSite: (CustomDownloadSite) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
@@ -344,6 +346,7 @@ fun SettingsHubScreen(
             SettingsPage.DOWNLOAD_SITES -> DownloadSitesSubPage(
                 sites = customDownloadSites,
                 onAdd = onAddDownloadSite,
+                onUpdateFlags = onUpdateDownloadSiteFlags,
                 onRemove = onRemoveDownloadSite,
                 onOpen = onOpenDownloadSite,
             )
@@ -1101,12 +1104,15 @@ private fun AppearanceSubPage(
 @Composable
 private fun DownloadSitesSubPage(
     sites: List<CustomDownloadSite>,
-    onAdd: (name: String, urlTemplate: String) -> Unit,
+    onAdd: (name: String, urlTemplate: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
+    onUpdateFlags: (id: String, useForManual: Boolean, useForAuto: Boolean) -> Unit,
     onRemove: (String) -> Unit,
     onOpen: (CustomDownloadSite) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var useForManual by remember { mutableStateOf(true) }
+    var useForAuto by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1116,30 +1122,65 @@ private fun DownloadSitesSubPage(
         item {
             SettingsGroup(label = "ADD CUSTOM DOWNLOAD WEBSITE") {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssistChip(
+                        onClick = {
+                            name = CustomDownloadSite.PRESET_SAVEFROM_NAME
+                            url = CustomDownloadSite.PRESET_SAVEFROM_URL
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text("Fill SaveFrom Example") },
+                        modifier = Modifier.testTag("settings_dl_site_savefrom_btn"),
+                    )
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         singleLine = true,
                         label = { Text("Display name") },
-                        placeholder = { Text("e.g. My Downloader") },
+                        placeholder = { Text("e.g. SaveFrom") },
                         modifier = Modifier.fillMaxWidth().testTag("settings_dl_site_name"),
                     )
                     OutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
                         singleLine = true,
-                        label = { Text("Website URL (optional {url})") },
-                        placeholder = { Text("https://example.com/?url={url}") },
+                        label = { Text("Website URL ({url} or {id})") },
+                        placeholder = { Text("https://en1.savefrom.net/...#url={url}") },
                         modifier = Modifier.fillMaxWidth().testTag("settings_dl_site_url"),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Show in 3-dot video menu", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = useForManual,
+                            onCheckedChange = { useForManual = it },
+                            modifier = Modifier.testTag("settings_dl_site_manual_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Try during auto-download", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = useForAuto,
+                            onCheckedChange = { useForAuto = it },
+                            modifier = Modifier.testTag("settings_dl_site_auto_switch"),
+                        )
+                    }
                     Text(
-                        text = "Use {url} where the playing video link should be inserted. File downloads started on any added website are handled by AloneTube.",
+                        text = "Use {url} for the encoded video link or {id} for the video ID. File downloads started on any added website are handled by AloneTube. JS-only sites like SaveFrom may need a tap inside the browser.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
                         onClick = {
-                            onAdd(name, url)
+                            onAdd(name, url, useForManual, useForAuto)
                             name = ""
                             url = ""
                         },
@@ -1160,31 +1201,50 @@ private fun DownloadSitesSubPage(
                 SettingsGroup(label = "SAVED WEBSITES (${sites.size})") {
                     sites.forEachIndexed { idx, site ->
                         if (idx > 0) SettingsDivider()
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onOpen(site) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                                 .testTag("settings_dl_site_row_${site.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            IconBadge(Icons.Filled.Language)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(site.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    site.urlTemplate,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemove(site.id) },
-                                modifier = Modifier.testTag("settings_dl_site_remove_${site.id}"),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove ${site.name}")
+                                IconBadge(Icons.Filled.Language)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(site.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        site.urlTemplate,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemove(site.id) },
+                                    modifier = Modifier.testTag("settings_dl_site_remove_${site.id}"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Remove ${site.name}")
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = site.useForManual,
+                                    onClick = { onUpdateFlags(site.id, !site.useForManual, site.useForAuto) },
+                                    label = { Text("Manual Menu") },
+                                    modifier = Modifier.testTag("settings_dl_site_manual_${site.id}"),
+                                )
+                                FilterChip(
+                                    selected = site.useForAuto,
+                                    onClick = { onUpdateFlags(site.id, site.useForManual, !site.useForAuto) },
+                                    label = { Text("Auto Fallback") },
+                                    modifier = Modifier.testTag("settings_dl_site_auto_${site.id}"),
+                                )
                             }
                         }
                     }

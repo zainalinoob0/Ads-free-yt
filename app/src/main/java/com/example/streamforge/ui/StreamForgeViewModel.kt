@@ -2178,16 +2178,62 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                                 refreshApifyUsage(silent = true)
                                 onFinished?.invoke(AutoFinishOutcome.QUEUED)
                             } else {
-                                autoUnavailableVideoIds.add(vid)
-                                onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
+                                val customQueued = tryAutoDownloadViaCustomSites(
+                                    rawUrl = rawUrl,
+                                    vid = vid,
+                                    title = info.title,
+                                    author = info.channelName,
+                                    thumbnailUrl = info.thumbnailUrl,
+                                    durationSeconds = info.durationSeconds,
+                                    isShort = isShort,
+                                    isAudioMode = isAudioMode,
+                                    prefs = prefs,
+                                    batchIndex = batchIndex,
+                                    batchTotal = batchTotal,
+                                    safUri = safUri,
+                                )
+                                if (customQueued) {
+                                    if (prefs.autoDownloadSubtitles) {
+                                        saveCaptionsIfEnabled(info, batchIndex, batchTotal, prefs.fileNameTemplate)
+                                    }
+                                    onFinished?.invoke(AutoFinishOutcome.QUEUED)
+                                } else {
+                                    autoUnavailableVideoIds.add(vid)
+                                    onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
+                                }
                             }
                         } else {
                             if (isSmartCapActive && info.formats.isNotEmpty()) {
                                 autoOversizedVideoIds.add(vid)
                                 onFinished?.invoke(AutoFinishOutcome.OVERSIZED)
                             } else {
-                                autoUnavailableVideoIds.add(vid)
-                                onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
+                                val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
+                                val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+                                    prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+                                } else null
+                                val customQueued = tryAutoDownloadViaCustomSites(
+                                    rawUrl = rawUrl,
+                                    vid = vid,
+                                    title = info.title,
+                                    author = info.channelName,
+                                    thumbnailUrl = info.thumbnailUrl,
+                                    durationSeconds = info.durationSeconds,
+                                    isShort = isShort,
+                                    isAudioMode = isAudioMode,
+                                    prefs = prefs,
+                                    batchIndex = batchIndex,
+                                    batchTotal = batchTotal,
+                                    safUri = safUri,
+                                )
+                                if (customQueued) {
+                                    if (prefs.autoDownloadSubtitles) {
+                                        saveCaptionsIfEnabled(info, batchIndex, batchTotal, prefs.fileNameTemplate)
+                                    }
+                                    onFinished?.invoke(AutoFinishOutcome.QUEUED)
+                                } else {
+                                    autoUnavailableVideoIds.add(vid)
+                                    onFinished?.invoke(AutoFinishOutcome.UNAVAILABLE)
+                                }
                             }
                         }
                     }
@@ -2229,12 +2275,53 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                             refreshApifyUsage(silent = true)
                             onFinished?.invoke(AutoFinishOutcome.QUEUED)
                         } else {
+                            val customQueued = tryAutoDownloadViaCustomSites(
+                                rawUrl = rawUrl,
+                                vid = vid,
+                                title = vid,
+                                author = "",
+                                thumbnailUrl = "",
+                                durationSeconds = 0L,
+                                isShort = isShort,
+                                isAudioMode = isAudioMode,
+                                prefs = prefs,
+                                batchIndex = batchIndex,
+                                batchTotal = batchTotal,
+                                safUri = safUri,
+                            )
+                            if (customQueued) {
+                                onFinished?.invoke(AutoFinishOutcome.QUEUED)
+                            } else {
+                                autoUnavailableVideoIds.add(vid)
+                                onFinished?.invoke(AutoFinishOutcome.ERROR)
+                            }
+                        }
+                    } else {
+                        val isShort = rawUrl.contains("/shorts/", ignoreCase = true)
+                        val isAudioMode = prefs.autoDownloadQuality.audioOnly
+                        val safUri = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+                            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+                        } else null
+                        val customQueued = tryAutoDownloadViaCustomSites(
+                            rawUrl = rawUrl,
+                            vid = vid,
+                            title = vid,
+                            author = "",
+                            thumbnailUrl = "",
+                            durationSeconds = 0L,
+                            isShort = isShort,
+                            isAudioMode = isAudioMode,
+                            prefs = prefs,
+                            batchIndex = batchIndex,
+                            batchTotal = batchTotal,
+                            safUri = safUri,
+                        )
+                        if (customQueued) {
+                            onFinished?.invoke(AutoFinishOutcome.QUEUED)
+                        } else {
                             autoUnavailableVideoIds.add(vid)
                             onFinished?.invoke(AutoFinishOutcome.ERROR)
                         }
-                    } else {
-                        autoUnavailableVideoIds.add(vid)
-                        onFinished?.invoke(AutoFinishOutcome.ERROR)
                     }
                 }
             }
@@ -2988,16 +3075,98 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun addCustomDownloadSite(name: String, rawUrlTemplate: String) {
+    private suspend fun tryAutoDownloadViaCustomSites(
+        rawUrl: String,
+        vid: String,
+        title: String,
+        author: String,
+        thumbnailUrl: String,
+        durationSeconds: Long,
+        isShort: Boolean,
+        isAudioMode: Boolean,
+        prefs: AppPreferences,
+        batchIndex: Int,
+        batchTotal: Int,
+        safUri: Uri?,
+    ): Boolean {
+        val autoSites = customDownloadSites.value.filter { it.useForAuto }
+        if (autoSites.isEmpty()) return false
+        for (site in autoSites) {
+            val targetUrl = resolveCustomSiteUrl(site, rawUrl) ?: continue
+            val items = universalExtractor.extractFromUrl(targetUrl).getOrNull().orEmpty()
+            val progressive = items.filterNot { it.isHls }
+            val chosen = if (isAudioMode) {
+                progressive.firstOrNull { it.isAudioOnly } ?: progressive.firstOrNull()
+            } else {
+                progressive.firstOrNull { !it.isAudioOnly } ?: progressive.firstOrNull()
+            } ?: continue
+            if (!SourceDetector.isSafeWebUrl(chosen.url)) continue
+            val ext = when {
+                chosen.isAudioOnly -> "m4a"
+                chosen.url.contains(".webm", ignoreCase = true) -> "webm"
+                else -> "mp4"
+            }
+            val formattedTitle = FileNameTemplate.format(
+                template = prefs.fileNameTemplate,
+                title = title.ifBlank { chosen.title.ifBlank { vid } },
+                author = author,
+                videoId = vid,
+                index = batchIndex,
+                totalCount = batchTotal,
+                quality = chosen.formatLabel.ifBlank { site.name },
+                extension = ext,
+            )
+            val enqueued = downloadManager.enqueue(
+                rawUrl = chosen.url,
+                title = formattedTitle,
+                safTreeUri = safUri,
+                isShort = isShort,
+                isAutoSaved = true,
+                qualityLabel = chosen.formatLabel.ifBlank { site.name },
+                sourceUrl = rawUrl,
+                thumbnailUrl = thumbnailUrl,
+                channelName = author,
+                durationSeconds = durationSeconds,
+            )
+            if (enqueued != null) return true
+        }
+        return false
+    }
+
+    fun resolveCustomSiteUrl(site: CustomDownloadSite, rawMediaUrl: String?): String? {
+        val cleanMedia = rawMediaUrl?.trim().orEmpty()
+        val videoId = if (cleanMedia.isNotBlank()) SourceDetector.detect(cleanMedia).videoId.orEmpty() else ""
+        val encodedUrl = if (cleanMedia.isNotBlank() && SourceDetector.isSafeWebUrl(cleanMedia)) {
+            URLEncoder.encode(cleanMedia, "UTF-8")
+        } else {
+            ""
+        }
+        val encodedId = if (videoId.isNotBlank()) URLEncoder.encode(videoId, "UTF-8") else ""
+        val candidate = site.urlTemplate
+            .replace("{url}", encodedUrl)
+            .replace("{id}", encodedId)
+            .trim()
+        return candidate.takeIf { SourceDetector.isSafeWebUrl(it) }
+    }
+
+    fun addCustomDownloadSite(
+        name: String,
+        rawUrlTemplate: String,
+        useForManual: Boolean = true,
+        useForAuto: Boolean = false,
+    ) {
         val trimmed = rawUrlTemplate.trim()
+        if (trimmed.isBlank()) return
         val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
             trimmed
         } else {
             "https://$trimmed"
         }
-        val probeUrl = withScheme.replace("{url}", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        val probeUrl = withScheme
+            .replace("{url}", "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            .replace("{id}", "dQw4w9WgXcQ")
         if (!SourceDetector.isSafeWebUrl(probeUrl)) {
-            _statusBanner.value = "Enter a valid http(s):// website URL (optional {url} placeholder)"
+            _statusBanner.value = "Enter a valid http(s):// website URL (supports {url} or {id})"
             return
         }
         val displayName = name.trim().take(40).ifEmpty {
@@ -3011,9 +3180,21 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     id = UUID.randomUUID().toString(),
                     name = displayName,
                     urlTemplate = withScheme.take(300),
+                    useForManual = useForManual,
+                    useForAuto = useForAuto,
                 ),
             )
             _statusBanner.value = "Saved download website: $displayName"
+        }
+    }
+
+    fun updateCustomDownloadSiteFlags(
+        id: String,
+        useForManual: Boolean,
+        useForAuto: Boolean,
+    ) {
+        viewModelScope.launch {
+            prefsStore.updateCustomDownloadSiteFlags(id, useForManual, useForAuto)
         }
     }
 
@@ -3024,14 +3205,14 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openCustomDownloadSiteById(siteId: String, mediaUrl: String?) {
+        val site = customDownloadSites.value.firstOrNull { it.id == siteId } ?: return
+        openCustomDownloadSite(site, mediaUrl)
+    }
+
     fun openCustomDownloadSite(site: CustomDownloadSite, currentMediaUrl: String? = null) {
-        val target = if (site.urlTemplate.contains("{url}") && !currentMediaUrl.isNullOrBlank()) {
-            val encoded = URLEncoder.encode(currentMediaUrl, "UTF-8")
-            site.urlTemplate.replace("{url}", encoded)
-        } else {
-            site.urlTemplate.replace("{url}", "")
-        }
-        if (!SourceDetector.isSafeWebUrl(target)) {
+        val target = resolveCustomSiteUrl(site, currentMediaUrl)
+        if (target == null) {
             _statusBanner.value = "Blocked unsafe website URL"
             return
         }
@@ -3040,7 +3221,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         _youtubeMode.value = YouTubeMode.AD_FREE_WEB
         _selectedTab.value = MainTab.VIDEO
         _youtubeReloadToken.value += 1
-        _statusBanner.value = "Opened ${site.name} in ad-free browser"
+        _statusBanner.value = "Opened ${site.name} in ad-free browser — tap a download button to save"
     }
 
     fun clearHistory() {

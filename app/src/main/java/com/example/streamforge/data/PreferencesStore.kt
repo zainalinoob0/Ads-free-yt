@@ -374,6 +374,20 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun updateCustomDownloadSiteFlags(
+        id: String,
+        useForManual: Boolean,
+        useForAuto: Boolean,
+    ) {
+        context.streamForgeDataStore.edit { prefs ->
+            val current = decodeDownloadSites(prefs[Keys.DOWNLOAD_SITES_JSON])
+            val updated = current.map { site ->
+                if (site.id == id) site.copy(useForManual = useForManual, useForAuto = useForAuto) else site
+            }
+            prefs[Keys.DOWNLOAD_SITES_JSON] = encodeDownloadSites(updated)
+        }
+    }
+
     suspend fun exportBackupJson(): String {
         val p = preferences.first()
         val channels = rssChannels.first()
@@ -529,7 +543,9 @@ class PreferencesStore(private val context: Context) {
                     for (i in 0 until arr.length()) {
                         val s = arr.optJSONObject(i) ?: continue
                         val urlTemplate = s.optString("urlTemplate").trim()
-                        val testUrl = urlTemplate.replace("{url}", "https://example.com")
+                        val testUrl = urlTemplate
+                            .replace("{url}", "https://example.com")
+                            .replace("{id}", "dQw4w9WgXcQ")
                         if (!SourceDetector.isSafeWebUrl(testUrl)) continue
                         add(
                             CustomDownloadSite(
@@ -537,6 +553,8 @@ class PreferencesStore(private val context: Context) {
                                 name = s.optString("name", "Download Site").take(40),
                                 urlTemplate = urlTemplate.take(300),
                                 addedAtMs = s.optLong("addedAtMs", System.currentTimeMillis()),
+                                useForManual = s.optBoolean("useForManual", true),
+                                useForAuto = s.optBoolean("useForAuto", false),
                             ),
                         )
                     }
@@ -653,6 +671,8 @@ class PreferencesStore(private val context: Context) {
                             name = o.optString("name", "Download Site"),
                             urlTemplate = tpl,
                             addedAtMs = o.optLong("addedAtMs", 0L),
+                            useForManual = o.optBoolean("useForManual", true),
+                            useForAuto = o.optBoolean("useForAuto", false),
                         ),
                     )
                 }
@@ -668,7 +688,9 @@ class PreferencesStore(private val context: Context) {
                     .put("id", s.id)
                     .put("name", s.name)
                     .put("urlTemplate", s.urlTemplate)
-                    .put("addedAtMs", s.addedAtMs),
+                    .put("addedAtMs", s.addedAtMs)
+                    .put("useForManual", s.useForManual)
+                    .put("useForAuto", s.useForAuto),
             )
         }
         return arr.toString()

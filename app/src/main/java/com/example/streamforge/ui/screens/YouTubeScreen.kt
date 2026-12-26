@@ -91,6 +91,8 @@ fun YouTubeScreen(
     onRecommendedVideosFound: ((List<String>) -> Unit)? = null,
     onSetFocusMode: ((AppFocusMode) -> Unit)? = null,
     onSelectCategory: ((CategoryPreset) -> Unit)? = null,
+    customDownloadSites: List<com.example.streamforge.model.CustomDownloadSite> = emptyList(),
+    onOpenCustomDownloadSite: ((siteId: String, mediaUrl: String) -> Unit)? = null,
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -169,6 +171,8 @@ fun YouTubeScreen(
                 onPlaybackContextChanged = onPlaybackContextChanged,
                 onVideoOpenedForAutoDownload = onVideoOpenedForAutoDownload,
                 onRecommendedVideosFound = onRecommendedVideosFound,
+                customDownloadSites = customDownloadSites,
+                onOpenCustomDownloadSite = onOpenCustomDownloadSite,
                 isInPip = isInPip,
                 modifier = Modifier.fillMaxSize(),
             )

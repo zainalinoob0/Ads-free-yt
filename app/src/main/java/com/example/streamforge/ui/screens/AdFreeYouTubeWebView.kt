@@ -489,6 +489,7 @@ private fun buildEarlyShieldJs(prefs: AppPreferences): String {
 private fun buildNouTubeInjectionJs(
     prefs: AppPreferences,
     isMusicMode: Boolean,
+    customDownloadSites: List<com.example.streamforge.model.CustomDownloadSite> = emptyList(),
 ): String {
     val cssBuilder = StringBuilder()
 
@@ -804,6 +805,7 @@ private fun buildNouTubeInjectionJs(
       window.__sfAutoDownloadShorts = $autoDlShortsFlag;
       window.__sfBlockedKeywords = $keywordsJson;
       window.__sfMaxQuality = $qualityKeyQuoted;
+      window.__sfCustomDownloadSites = ${buildCustomSitesJson(customDownloadSites)};
 
       function applyPreferredQuality() {
         try {
@@ -1383,6 +1385,232 @@ private fun buildNouTubeInjectionJs(
         let lastSlowTick = 0;
         let lastRecScan = 0;
         let adWasMuted = false;
+        function getVideoUrlFromElement(el) {
+          try {
+            if (!el) return '';
+            const card = el.closest(
+              'ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-rich-item-renderer, ytm-playlist-video-renderer, ytm-reel-item-renderer, ytm-reel-video-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-reel-item-renderer, ytd-grid-video-renderer'
+            );
+            const scopes = card ? [card] : [el.parentElement || document];
+            for (const sc of scopes) {
+              if (!sc) continue;
+              const links = sc.querySelectorAll('a[href*="/watch?"], a[href*="/watch/"], a[href*="/shorts/"]');
+              for (const a of links) {
+                const rawHref = a.getAttribute('href') || '';
+                if (!rawHref) continue;
+                const abs = new URL(rawHref, location.origin).href;
+                if (abs.indexOf('/watch') !== -1 || abs.indexOf('/shorts/') !== -1) return abs;
+              }
+            }
+          } catch (_) {}
+          return '';
+        }
+
+        function closeActiveYouTubePopup(popup) {
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+            const backdrop = document.querySelector('tp-yt-iron-overlay-backdrop.opened, .ytm-bottom-sheet-backdrop, c3-overlay');
+            if (backdrop) backdrop.click();
+            if (popup && popup.removeAttribute) {
+              const dismiss = popup.querySelector('button[aria-label*="Close" i], button[aria-label*="Cancel" i]');
+              if (dismiss) dismiss.click();
+            }
+          } catch (_) {}
+        }
+
+        function isMenuDarkTheme(el) {
+          try {
+            let cur = el;
+            for (let i = 0; i < 6 && cur; i++) {
+              const bg = getComputedStyle(cur).backgroundColor;
+              const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+              if (m) {
+                const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+                if (a > 0.2) {
+                  const lum = (parseInt(m[1], 10) * 299 + parseInt(m[2], 10) * 587 + parseInt(m[3], 10) * 114) / 1000;
+                  return lum < 140;
+                }
+              }
+              cur = cur.parentElement;
+            }
+          } catch (_) {}
+          return true;
+        }
+
+        function makeDownloadMenuRow(label, subtitle, isDark, isPrimary, onTap) {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.style.cssText = [
+            'display:flex',
+            'align-items:center',
+            'gap:14px',
+            'width:100%',
+            'min-height:48px',
+            'padding:10px 18px',
+            'border:none',
+            'background:transparent',
+            'text-align:left',
+            'font-family:Roboto,Arial,sans-serif',
+            'font-size:15px',
+            'font-weight:' + (isPrimary ? '600' : '500'),
+            'color:' + (isDark ? '#f1f1f1' : '#0f0f0f'),
+            'cursor:pointer',
+            'box-sizing:border-box',
+          ].join(';');
+
+          const iconWrap = document.createElement('span');
+          iconWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;';
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.setAttribute('viewBox', '0 0 24 24');
+          svg.setAttribute('width', '22');
+          svg.setAttribute('height', '22');
+          svg.setAttribute('fill', isPrimary ? (isDark ? '#ff8a80' : '#cc0000') : (isDark ? '#90caf9' : '#065fd4'));
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          if (isPrimary) {
+            path.setAttribute('d', 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z');
+          } else {
+            path.setAttribute('d', 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z');
+          }
+          svg.appendChild(path);
+          iconWrap.appendChild(svg);
+
+          const textWrap = document.createElement('span');
+          textWrap.style.cssText = 'display:flex;flex-direction:column;min-width:0;flex:1;';
+          const titleEl = document.createElement('span');
+          titleEl.textContent = label;
+          titleEl.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+          textWrap.appendChild(titleEl);
+          if (subtitle) {
+            const subEl = document.createElement('span');
+            subEl.textContent = subtitle;
+            subEl.style.cssText = 'font-size:11px;opacity:0.68;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+            textWrap.appendChild(subEl);
+          }
+
+          row.appendChild(iconWrap);
+          row.appendChild(textWrap);
+          row.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onTap();
+          }, true);
+          return row;
+        }
+
+        function resolveFallbackVideoUrl() {
+          if (window.__sfLastMenuVideoUrl) return window.__sfLastMenuVideoUrl;
+          if (location.pathname.indexOf('/watch') === 0 || location.pathname.indexOf('/shorts/') === 0) {
+            return location.href;
+          }
+          return '';
+        }
+
+        function injectBottomSheetDownloadOptions() {
+          try {
+            if (!window.AloneTubeBridge) return;
+            const sites = Array.isArray(window.__sfCustomDownloadSites) ? window.__sfCustomDownloadSites : [];
+            const sitesSig = JSON.stringify(sites);
+            const popups = document.querySelectorAll(
+              'ytm-menu-popup-renderer, tp-yt-paper-dialog, ytm-bottom-sheet-renderer, .bottom-sheet-menu-content, ytm-action-sheet-renderer, [role="dialog"], [role="menu"]'
+            );
+            for (const popup of popups) {
+              const rect = popup.getBoundingClientRect ? popup.getBoundingClientRect() : null;
+              if (!rect || rect.width < 120 || rect.height < 80) continue;
+              const style = getComputedStyle(popup);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+              const text = (popup.innerText || '').toLowerCase();
+              const looksLikeVideoMenu =
+                text.includes('watch later') ||
+                text.includes('save to playlist') ||
+                text.includes('not interested') ||
+                text.includes("don't recommend") ||
+                text.includes('add to queue') ||
+                (text.includes('share') && text.includes('save'));
+              if (!looksLikeVideoMenu) continue;
+
+              const targetUrl = resolveFallbackVideoUrl();
+              if (!targetUrl) continue;
+
+              const existing = popup.querySelector('[data-sf-dl-injected="1"]');
+              if (existing && existing.getAttribute('data-sf-sites-sig') === sitesSig && existing.getAttribute('data-sf-target-url') === targetUrl) {
+                continue;
+              }
+              if (existing) existing.remove();
+
+              const listHost =
+                popup.querySelector('tp-yt-paper-listbox, [role="listbox"], .menu-item-button')?.parentElement ||
+                popup.querySelector('ytm-menu-service-item-renderer, ytm-menu-navigation-item-renderer, ytd-menu-service-item-renderer')?.parentElement ||
+                popup.querySelector('.bottom-sheet-menu-content, .menu-content') ||
+                popup;
+
+              const isDark = isMenuDarkTheme(popup);
+              const wrap = document.createElement('div');
+              wrap.setAttribute('data-sf-dl-injected', '1');
+              wrap.setAttribute('data-sf-sites-sig', sitesSig);
+              wrap.setAttribute('data-sf-target-url', targetUrl);
+              wrap.style.cssText = 'width:100%;border-bottom:1px solid ' + (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.10)') + ';margin-bottom:4px;padding:4px 0;';
+
+              wrap.appendChild(
+                makeDownloadMenuRow(
+                  'Download',
+                  'AloneTube • Choose quality or audio',
+                  isDark,
+                  true,
+                  () => {
+                    closeActiveYouTubePopup(popup);
+                    try { window.AloneTubeBridge.onManualDownloadClicked(targetUrl); } catch (_) {}
+                  }
+                )
+              );
+
+              for (const s of sites) {
+                if (!s || !s.id || !s.name) continue;
+                wrap.appendChild(
+                  makeDownloadMenuRow(
+                    'Download via ' + String(s.name),
+                    'Opens in ad-free browser',
+                    isDark,
+                    false,
+                    () => {
+                      closeActiveYouTubePopup(popup);
+                      try { window.AloneTubeBridge.onCustomSiteClicked(String(s.id), targetUrl); } catch (_) {}
+                    }
+                  )
+                );
+              }
+
+              if (listHost.firstChild) {
+                listHost.insertBefore(wrap, listHost.firstChild);
+              } else {
+                listHost.appendChild(wrap);
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!window.__sfMenuCaptureBound) {
+          window.__sfMenuCaptureBound = true;
+          document.addEventListener('click', (ev) => {
+            try {
+              const target = ev.target;
+              if (!target || !target.closest) return;
+              const menuBtn = target.closest(
+                'button[aria-label*="more" i], button[aria-label*="action" i], button[aria-label*="menu" i], .media-item-menu button, ytm-menu-renderer button, .ytm-menu-renderer, ytd-menu-renderer button'
+              );
+              if (menuBtn) {
+                const found = getVideoUrlFromElement(menuBtn);
+                if (found) {
+                  window.__sfLastMenuVideoUrl = found;
+                } else if (location.pathname.indexOf('/watch') === 0 || location.pathname.indexOf('/shorts/') === 0) {
+                  window.__sfLastMenuVideoUrl = location.href;
+                }
+                setTimeout(injectBottomSheetDownloadOptions, 120);
+                setTimeout(injectBottomSheetDownloadOptions, 350);
+              }
+            } catch (_) {}
+          }, true);
+        }
+
         setInterval(() => {
           try {
             const player = document.querySelector('#shorts-player, .html5-video-player');
@@ -1416,6 +1644,7 @@ private fun buildNouTubeInjectionJs(
             }
             syncAppChromeMode();
             reportPlayingState();
+            injectBottomSheetDownloadOptions();
             const now = Date.now();
             if (now - lastSlowTick > 1400) {
               lastSlowTick = now;
@@ -1440,12 +1669,25 @@ private fun buildNouTubeInjectionJs(
         }, 300);
         setTimeout(removeSponsoredAds, 500);
         setTimeout(scanRecommendedLinks, 900);
+        setTimeout(injectBottomSheetDownloadOptions, 400);
       } else {
         applyKeywordBlocklist();
         scanRecommendedLinks();
       }
     })();
     """.trimIndent()
+}
+
+private fun buildCustomSitesJson(sites: List<com.example.streamforge.model.CustomDownloadSite>): String {
+    val arr = JSONArray()
+    sites.filter { it.useForManual }.forEach { s ->
+        arr.put(
+            JSONObject()
+                .put("id", s.id)
+                .put("name", s.name.take(40)),
+        )
+    }
+    return arr.toString()
 }
 
 private fun normalizeUrlForCompare(raw: String?): String {
@@ -1512,6 +1754,8 @@ fun AdFreeYouTubeWebView(
     onPlaybackContextChanged: ((playing: Boolean, isWatchOrShort: Boolean, isShort: Boolean) -> Unit)? = null,
     onVideoOpenedForAutoDownload: ((String) -> Unit)? = null,
     onRecommendedVideosFound: ((List<String>) -> Unit)? = null,
+    customDownloadSites: List<com.example.streamforge.model.CustomDownloadSite> = emptyList(),
+    onOpenCustomDownloadSite: ((siteId: String, mediaUrl: String) -> Unit)? = null,
     isInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -1610,7 +1854,7 @@ fun AdFreeYouTubeWebView(
         val host = runCatching { Uri.parse(view?.url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
         if (host.endsWith("youtube.com")) {
             view?.evaluateJavascript(buildEarlyShieldJs(preferences), null)
-            val js = buildNouTubeInjectionJs(preferences, isMusicMode)
+            val js = buildNouTubeInjectionJs(preferences, isMusicMode, customDownloadSites)
             view?.evaluateJavascript(js, null)
         }
     }
@@ -1641,6 +1885,12 @@ fun AdFreeYouTubeWebView(
         } else {
             applyStyleScript(wv)
         }
+    }
+
+    LaunchedEffect(customDownloadSites, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val json = buildCustomSitesJson(customDownloadSites)
+        wv.evaluateJavascript("window.__sfCustomDownloadSites = $json;", null)
     }
 
     // React to compact toolbar / overflow menu browser commands
@@ -1845,6 +2095,23 @@ fun AdFreeYouTubeWebView(
                                 }.getOrDefault(emptyList())
                                 if (parsed.isNotEmpty() || isManual) {
                                     post { onRecommendedVideosFound?.invoke(parsed) }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onManualDownloadClicked(rawUrl: String) {
+                                val u = rawUrl.trim()
+                                if (SourceDetector.isSafeWebUrl(u)) {
+                                    post { onOpenCustomDownload(u) }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onCustomSiteClicked(siteId: String, rawUrl: String) {
+                                val id = siteId.trim()
+                                val u = rawUrl.trim()
+                                if (id.isNotBlank() && SourceDetector.isSafeWebUrl(u)) {
+                                    post { onOpenCustomDownloadSite?.invoke(id, u) }
                                 }
                             }
                         },

@@ -267,7 +267,14 @@ data class CustomDownloadSite(
     val name: String,
     val urlTemplate: String,
     val addedAtMs: Long = System.currentTimeMillis(),
-)
+    val useForManual: Boolean = true,
+    val useForAuto: Boolean = false,
+) {
+    companion object {
+        const val PRESET_SAVEFROM_NAME = "SaveFrom"
+        const val PRESET_SAVEFROM_URL = "https://en1.savefrom.net/1-youtube-video-downloader-26it/#url={url}"
+    }
+}
 
 enum class ToolbarPosition(val label: String) {
     TOP("Top"),
