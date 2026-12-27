@@ -51,6 +51,7 @@ class DownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val sessionHeaders = ConcurrentHashMap<String, Pair<String?, String?>>()
     private val httpSemaphore = Semaphore(3)
 
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -91,6 +92,8 @@ class DownloadManager(
         channelName: String = "",
         durationSeconds: Long = 0L,
         durationText: String = "",
+        refererHeader: String? = null,
+        cookieHeader: String? = null,
     ): DownloadItem? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -142,6 +145,9 @@ class DownloadManager(
         )
 
         _downloads.update { listOf(item) + it }
+        if (!refererHeader.isNullOrBlank() || !cookieHeader.isNullOrBlank()) {
+            sessionHeaders[id] = refererHeader?.takeIf { it.isNotBlank() } to cookieHeader?.takeIf { it.isNotBlank() }
+        }
         saveMeta(item)
         if (item.thumbnailUrl.isNotBlank() && SourceDetector.isSafeWebUrl(item.thumbnailUrl)) {
             cacheThumbnailAsync(item.id, item.thumbnailUrl)
@@ -505,11 +511,18 @@ class DownloadManager(
             var resetAfter416 = false
 
             try {
+                val extraHeaders = sessionHeaders[itemId]
                 for (ua in uaCandidates) {
                     val reqBuilder = Request.Builder()
                         .url(url)
                         .header("User-Agent", ua)
                         .header("Accept", "*/*")
+                    extraHeaders?.first?.let { ref ->
+                        if (SourceDetector.isSafeWebUrl(ref)) reqBuilder.header("Referer", ref)
+                    }
+                    extraHeaders?.second?.let { cookie ->
+                        reqBuilder.header("Cookie", cookie)
+                    }
                     if (offset > 0L) {
                         reqBuilder.header("Range", "bytes=$offset-")
                         curEtag?.let { reqBuilder.header("If-Range", it) }
@@ -526,12 +539,17 @@ class DownloadManager(
                             runCatching { outFile.delete() }
                             offset = 0L
                             curEtag = null
-                            val freshReq = Request.Builder()
+                            val freshReqBuilder = Request.Builder()
                                 .url(url)
                                 .header("User-Agent", ua)
                                 .header("Accept", "*/*")
-                                .build()
-                            val retryRes = httpClient.newCall(freshReq).execute()
+                            extraHeaders?.first?.let { ref ->
+                                if (SourceDetector.isSafeWebUrl(ref)) freshReqBuilder.header("Referer", ref)
+                            }
+                            extraHeaders?.second?.let { cookie ->
+                                freshReqBuilder.header("Cookie", cookie)
+                            }
+                            val retryRes = httpClient.newCall(freshReqBuilder.build()).execute()
                             if (retryRes.isSuccessful) {
                                 activeRes = retryRes
                                 break
@@ -559,6 +577,17 @@ class DownloadManager(
 
                 val res = activeRes ?: error(lastErr)
                 res.use {
+                    val contentType = res.header("Content-Type").orEmpty().lowercase()
+                    val targetNameLower = outFile.name.lowercase()
+                    val expectsBinaryMedia = targetNameLower.endsWith(".mp4") ||
+                        targetNameLower.endsWith(".m4a") ||
+                        targetNameLower.endsWith(".webm") ||
+                        targetNameLower.endsWith(".mkv") ||
+                        targetNameLower.endsWith(".mp3") ||
+                        targetNameLower.endsWith(".part")
+                    if (reportProgress && expectsBinaryMedia && contentType.contains("text/html")) {
+                        error("Server returned a web page instead of a video file — try your custom download site or Apify API")
+                    }
                     val body = res.body ?: error("Empty response body")
                     val isPartial = res.code == 206
                     val resEtag = res.header("ETag") ?: curEtag

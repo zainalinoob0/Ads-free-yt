@@ -178,7 +178,138 @@ class AdBlockInterceptor(context: Context) : Interceptor {
                 return true to "Plugin filter: $pattern"
             }
         }
+        // Brave-style heuristic patterns for rotating popunder/ad-script domains (skip core media/video streams)
+        if (!isProtectedMediaHost(host)) {
+            val lowerPath = parsed.encodedPath.lowercase()
+            val lowerFull = fullUrl.lowercase()
+            val matchedPattern = AGGRESSIVE_AD_PATH_PATTERNS.firstOrNull { lowerFull.contains(it) }
+            if (matchedPattern != null) {
+                return true to "Shields pattern: $matchedPattern"
+            }
+            if (AGGRESSIVE_AD_HOST_FRAGMENTS.any { host.contains(it) } &&
+                (lowerPath.endsWith(".js") || lowerPath.contains("ad") || lowerPath.contains("pop") || lowerPath.contains("click") || lowerPath.contains("banner"))
+            ) {
+                return true to "Ad network host ($host)"
+            }
+        }
         return false to null
+    }
+
+    fun isKnownAdNavigation(url: String, originHost: String?): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        val targetHost = parsed.host.lowercase()
+        if (isHostBlocked(targetHost, blockedHosts) || isHostBlocked(targetHost, customHosts.toSet())) {
+            return true
+        }
+        if (isProtectedMediaHost(targetHost)) return false
+        val lower = parsed.toString().lowercase()
+        if (AGGRESSIVE_AD_PATH_PATTERNS.any { lower.contains(it) }) return true
+        val sameSite = !originHost.isNullOrBlank() &&
+            (targetHost == originHost.lowercase() ||
+                targetHost.endsWith(".${originHost.lowercase()}") ||
+                originHost.lowercase().endsWith(".$targetHost"))
+        if (!sameSite && AGGRESSIVE_REDIRECT_HOST_FRAGMENTS.any { targetHost.contains(it) }) {
+            return true
+        }
+        return false
+    }
+
+    private fun isProtectedMediaHost(host: String): Boolean {
+        return host.endsWith("youtube.com") ||
+            host.endsWith("youtu.be") ||
+            host.endsWith("ytimg.com") ||
+            host.endsWith("googlevideo.com") ||
+            host.endsWith("googleapis.com") ||
+            host.endsWith("ggpht.com") ||
+            host == "127.0.0.1" ||
+            host == "localhost"
+    }
+
+    companion object {
+        private val AGGRESSIVE_AD_PATH_PATTERNS = listOf(
+            "adsbygoogle",
+            "/pagead/",
+            "/adserver",
+            "/popunder",
+            "/pop_under",
+            "/popup.js",
+            "/pop.js",
+            "/clicktrack",
+            "/prebid",
+            "/vast.xml",
+            "/vpaid",
+            "/doubleclick",
+            "/invoke.js",
+            "/show_ads",
+            "/banners/",
+            "/adscript",
+            "/anti-adblock",
+            "/push-sw.js",
+            "/sw-check-permissions",
+            "utm_source=pop",
+        )
+
+        private val AGGRESSIVE_AD_HOST_FRAGMENTS = listOf(
+            "adserver",
+            "adservice",
+            "adsrv",
+            "adsystem",
+            "adsterra",
+            "popads",
+            "popcash",
+            "propeller",
+            "monetag",
+            "exoclick",
+            "juicyads",
+            "clickadu",
+            "hilltopads",
+            "admaven",
+            "ad-maven",
+            "highrevenue",
+            "highperformanceformat",
+            "effectivegate",
+            "topcreativeformat",
+            "profitablegate",
+            "profitabledisplay",
+            "tracking.",
+            "track.",
+            "tracker.",
+            "pixel.",
+            "syndication.",
+            "doubleclick",
+            "googlesyndication",
+        )
+
+        private val AGGRESSIVE_REDIRECT_HOST_FRAGMENTS = listOf(
+            "popads",
+            "popcash",
+            "propeller",
+            "adsterra",
+            "monetag",
+            "exoclick",
+            "clickadu",
+            "hilltopads",
+            "admaven",
+            "highrevenue",
+            "highperformanceformat",
+            "effectivegate",
+            "topcreativeformat",
+            "profitablegate",
+            "profitabledisplay",
+            "redirect",
+            "offer",
+            "trk.",
+            "aff.",
+            "adf.ly",
+            "shorte.st",
+            "linkvertise",
+            "ouo.io",
+            "alwingulla",
+            "onclck",
+            "onclick",
+            "push",
+            "notif",
+        )
     }
 
     private fun isHostBlocked(host: String, hostSet: Set<String>): Boolean {

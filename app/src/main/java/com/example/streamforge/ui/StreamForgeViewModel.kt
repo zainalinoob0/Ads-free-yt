@@ -76,6 +76,12 @@ enum class YouTubeMode(val label: String) {
     INNERTUBE("InnerTube API"),
 }
 
+data class CustomSiteBrowserState(
+    val siteName: String,
+    val siteUrl: String,
+    val mediaUrl: String? = null,
+)
+
 data class CustomDownloadSheetState(
     val initialTitle: String = "",
     val initialUrl: String = "",
@@ -220,6 +226,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _customDownloadState = MutableStateFlow<CustomDownloadSheetState?>(null)
     val customDownloadState: StateFlow<CustomDownloadSheetState?> = _customDownloadState.asStateFlow()
+
+    private val _customSiteBrowserState = MutableStateFlow<CustomSiteBrowserState?>(null)
+    val customSiteBrowserState: StateFlow<CustomSiteBrowserState?> = _customSiteBrowserState.asStateFlow()
 
     private val _videoCommandEvent = MutableStateFlow<WebCommandEvent?>(null)
     val videoCommandEvent: StateFlow<WebCommandEvent?> = _videoCommandEvent.asStateFlow()
@@ -792,6 +801,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         channelName: String = "",
         durationSeconds: Long = 0L,
         durationText: String = "",
+        refererHeader: String? = null,
+        cookieHeader: String? = null,
     ) {
         val prefs = preferences.value
         val effectiveSaf = safTreeUri ?: if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
@@ -812,6 +823,18 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         val detectedUrl = SourceDetector.detect(trimmedUrl)
+        // Never hand a raw YouTube watch/shorts HTML page to OkHttp as if it were an .mp4 file
+        if (detectedUrl.type == SourceType.YOUTUBE && !trimmedUrl.contains("googlevideo.com/", ignoreCase = true)) {
+            val fallbackSite = customDownloadSites.value.firstOrNull { it.useForManual }
+                ?: customDownloadSites.value.firstOrNull()
+            if (fallbackSite != null) {
+                openCustomDownloadSite(fallbackSite, trimmedUrl)
+                _statusBanner.value = "YouTube required verification — opened ${fallbackSite.name} with Shields"
+            } else {
+                _statusBanner.value = "YouTube blocked direct download — add a custom download site (e.g. SaveFrom) or Apify API"
+            }
+            return
+        }
         val isGeneralWebpage = detectedUrl.type == SourceType.DIRECT_HTTP &&
             !UniversalMediaExtractor.isDirectMediaUrl(trimmedUrl) &&
             !UniversalMediaExtractor.isHlsOrDashUrl(trimmedUrl) &&
@@ -839,6 +862,8 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             channelName = channelName,
             durationSeconds = durationSeconds,
             durationText = durationText,
+            refererHeader = refererHeader,
+            cookieHeader = cookieHeader,
         )
         _statusBanner.value = if (item != null) {
             "Download queued: ${item.title}"
@@ -3216,12 +3241,49 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             _statusBanner.value = "Blocked unsafe website URL"
             return
         }
+        val cleanMedia = currentMediaUrl?.trim()?.takeIf { SourceDetector.isSafeWebUrl(it) }
         _customDownloadState.value = null
-        _youtubeWebUrl.value = target
-        _youtubeMode.value = YouTubeMode.AD_FREE_WEB
-        _selectedTab.value = MainTab.VIDEO
-        _youtubeReloadToken.value += 1
-        _statusBanner.value = "Opened ${site.name} in ad-free browser — tap a download button to save"
+        _customSiteBrowserState.value = CustomSiteBrowserState(
+            siteName = site.name,
+            siteUrl = target,
+            mediaUrl = cleanMedia,
+        )
+    }
+
+    fun closeCustomSiteBrowser() {
+        _customSiteBrowserState.value = null
+    }
+
+    fun downloadFromCustomBrowser(
+        downloadUrl: String,
+        suggestedFileName: String?,
+        referer: String?,
+        cookies: String?,
+        userAgent: String?,
+    ) {
+        val trimmed = downloadUrl.trim()
+        if (!SourceDetector.isSafeWebUrl(trimmed)) return
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val item = downloadManager.enqueue(
+            rawUrl = trimmed,
+            title = suggestedFileName?.takeIf { it.isNotBlank() },
+            safTreeUri = effectiveSaf,
+            isShort = _customSiteBrowserState.value?.mediaUrl?.contains("/shorts/", ignoreCase = true) == true,
+            isAutoSaved = false,
+            qualityLabel = _customSiteBrowserState.value?.siteName ?: "Web",
+            sourceUrl = _customSiteBrowserState.value?.mediaUrl ?: referer ?: trimmed,
+            userAgent = userAgent?.takeIf { it.isNotBlank() },
+            refererHeader = referer,
+            cookieHeader = cookies,
+        )
+        _statusBanner.value = if (item != null) {
+            "Started download: ${item.title}"
+        } else {
+            "Could not start download for that link"
+        }
     }
 
     fun clearHistory() {

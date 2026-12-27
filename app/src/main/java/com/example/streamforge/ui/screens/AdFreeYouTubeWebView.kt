@@ -1847,6 +1847,8 @@ fun AdFreeYouTubeWebView(
         val host = runCatching { Uri.parse(url.orEmpty()).host.orEmpty().lowercase() }.getOrDefault("")
         if (host.endsWith("youtube.com")) {
             view?.evaluateJavascript(buildEarlyShieldJs(preferences), null)
+        } else if (preferences.adBlockEnabled && host.isNotBlank()) {
+            view?.evaluateJavascript(buildBraveShieldsJs(), null)
         }
     }
 
@@ -1856,6 +1858,8 @@ fun AdFreeYouTubeWebView(
             view?.evaluateJavascript(buildEarlyShieldJs(preferences), null)
             val js = buildNouTubeInjectionJs(preferences, isMusicMode, customDownloadSites)
             view?.evaluateJavascript(js, null)
+        } else if (preferences.adBlockEnabled && host.isNotBlank()) {
+            view?.evaluateJavascript(buildBraveShieldsJs(), null)
         }
     }
 
@@ -2175,7 +2179,15 @@ fun AdFreeYouTubeWebView(
                             request: WebResourceRequest?,
                         ): Boolean {
                             val url = request?.url?.toString().orEmpty()
-                            return !SourceDetector.isSafeWebUrl(url)
+                            if (!SourceDetector.isSafeWebUrl(url)) return true
+                            if (preferences.adBlockEnabled) {
+                                val originHost = runCatching { Uri.parse(view?.url.orEmpty()).host }.getOrNull()
+                                if (adBlockInterceptor.isKnownAdNavigation(url, originHost)) {
+                                    onAdBlocked()
+                                    return true
+                                }
+                            }
+                            return false
                         }
 
                         override fun shouldInterceptRequest(

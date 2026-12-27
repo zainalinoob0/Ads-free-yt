@@ -123,6 +123,7 @@ import com.example.streamforge.ui.screens.AccountsManagerSheet
 import com.example.streamforge.ui.screens.ActiveWebViewController
 import com.example.streamforge.ui.screens.ActivityFullscreenVideoOverlay
 import com.example.streamforge.ui.screens.AdFreeYouTubeWebView
+import com.example.streamforge.ui.screens.CustomSiteBrowserDialog
 import com.example.streamforge.ui.screens.FeedsScreen
 import com.example.streamforge.ui.screens.FullscreenOverlayHost
 import com.example.streamforge.ui.screens.HubScreen
@@ -508,6 +509,7 @@ private fun StreamForgeRoot(
     val authAccount by viewModel.authAccount.collectAsStateWithLifecycle()
     val showAccountSheet by viewModel.showAccountSheet.collectAsStateWithLifecycle()
     val customDownloadState by viewModel.customDownloadState.collectAsStateWithLifecycle()
+    val customSiteBrowserState by viewModel.customSiteBrowserState.collectAsStateWithLifecycle()
     val youtubeMode by viewModel.youtubeMode.collectAsStateWithLifecycle()
     val youtubeWebUrl by viewModel.youtubeWebUrl.collectAsStateWithLifecycle()
     val youtubeReloadToken by viewModel.youtubeReloadToken.collectAsStateWithLifecycle()
@@ -1159,6 +1161,25 @@ private fun StreamForgeRoot(
                 }
                 viewModel.closeCustomDownload()
             },
+        )
+    }
+
+    customSiteBrowserState?.let { browserState ->
+        CustomSiteBrowserDialog(
+            state = browserState,
+            adBlockInterceptor = viewModel.adBlockInterceptor,
+            onAdBlocked = viewModel::incrementYouTubeAdsBlocked,
+            onDownloadCaptured = { dlUrl, suggestedName, referer, cookies, ua ->
+                requestNotificationsIfNeeded()
+                viewModel.downloadFromCustomBrowser(
+                    downloadUrl = dlUrl,
+                    suggestedFileName = suggestedName,
+                    referer = referer,
+                    cookies = cookies,
+                    userAgent = ua,
+                )
+            },
+            onClose = viewModel::closeCustomSiteBrowser,
         )
     }
 }
