@@ -50,8 +50,14 @@ class DownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadsDir = File(context.filesDir, "downloads").apply { mkdirs() }
+    private data class SessionDownloadHeaders(
+        val referer: String? = null,
+        val cookie: String? = null,
+        val authorization: String? = null,
+    )
+
     private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val sessionHeaders = ConcurrentHashMap<String, Pair<String?, String?>>()
+    private val sessionHeaders = ConcurrentHashMap<String, SessionDownloadHeaders>()
     private val httpSemaphore = Semaphore(3)
 
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -94,6 +100,7 @@ class DownloadManager(
         durationText: String = "",
         refererHeader: String? = null,
         cookieHeader: String? = null,
+        authorizationHeader: String? = null,
     ): DownloadItem? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -145,8 +152,12 @@ class DownloadManager(
         )
 
         _downloads.update { listOf(item) + it }
-        if (!refererHeader.isNullOrBlank() || !cookieHeader.isNullOrBlank()) {
-            sessionHeaders[id] = refererHeader?.takeIf { it.isNotBlank() } to cookieHeader?.takeIf { it.isNotBlank() }
+        if (!refererHeader.isNullOrBlank() || !cookieHeader.isNullOrBlank() || !authorizationHeader.isNullOrBlank()) {
+            sessionHeaders[id] = SessionDownloadHeaders(
+                referer = refererHeader?.takeIf { it.isNotBlank() },
+                cookie = cookieHeader?.takeIf { it.isNotBlank() },
+                authorization = authorizationHeader?.takeIf { it.isNotBlank() },
+            )
         }
         saveMeta(item)
         if (item.thumbnailUrl.isNotBlank() && SourceDetector.isSafeWebUrl(item.thumbnailUrl)) {
@@ -517,11 +528,14 @@ class DownloadManager(
                         .url(url)
                         .header("User-Agent", ua)
                         .header("Accept", "*/*")
-                    extraHeaders?.first?.let { ref ->
+                    extraHeaders?.referer?.let { ref ->
                         if (SourceDetector.isSafeWebUrl(ref)) reqBuilder.header("Referer", ref)
                     }
-                    extraHeaders?.second?.let { cookie ->
+                    extraHeaders?.cookie?.let { cookie ->
                         reqBuilder.header("Cookie", cookie)
+                    }
+                    extraHeaders?.authorization?.let { auth ->
+                        reqBuilder.header("Authorization", auth)
                     }
                     if (offset > 0L) {
                         reqBuilder.header("Range", "bytes=$offset-")
@@ -543,11 +557,14 @@ class DownloadManager(
                                 .url(url)
                                 .header("User-Agent", ua)
                                 .header("Accept", "*/*")
-                            extraHeaders?.first?.let { ref ->
+                            extraHeaders?.referer?.let { ref ->
                                 if (SourceDetector.isSafeWebUrl(ref)) freshReqBuilder.header("Referer", ref)
                             }
-                            extraHeaders?.second?.let { cookie ->
+                            extraHeaders?.cookie?.let { cookie ->
                                 freshReqBuilder.header("Cookie", cookie)
+                            }
+                            extraHeaders?.authorization?.let { auth ->
+                                freshReqBuilder.header("Authorization", auth)
                             }
                             val retryRes = httpClient.newCall(freshReqBuilder.build()).execute()
                             if (retryRes.isSuccessful) {

@@ -12,18 +12,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,9 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.streamforge.net.ClipFetchClient
+import com.example.streamforge.net.ClipFetchFile
 import com.example.streamforge.net.ClipFetchUiState
 import com.example.streamforge.ui.components.formatBytes
 
@@ -45,22 +57,37 @@ import com.example.streamforge.ui.components.formatBytes
 @Composable
 fun ClipFetchSettingsCard(
     state: ClipFetchUiState,
-    onSaveConfig: (baseUrl: String, format: String, quality: String, enabled: Boolean, autoDownload: Boolean) -> Unit,
+    onSaveConfig: (
+        baseUrl: String,
+        format: String,
+        quality: String,
+        enabled: Boolean,
+        autoDownload: Boolean,
+        apiKey: String?,
+    ) -> Unit,
+    onClearApiKey: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleAutoDownload: (Boolean) -> Unit,
     onRefreshFiles: () -> Unit,
     onSendTestUrl: (String) -> Unit,
+    onSendControl: (String) -> Unit,
+    onRetryJob: (String) -> Unit,
+    onPullFile: (ClipFetchFile) -> Unit,
+    onOpenDeepLink: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var baseUrlInput by remember(state.baseUrl) { mutableStateOf(state.baseUrl) }
+    var apiKeyInput by remember(state.maskedApiKey) { mutableStateOf("") }
+    var showApiKey by remember { mutableStateOf(false) }
     var selectedFormat by remember(state.format) { mutableStateOf(state.format) }
     var selectedQuality by remember(state.quality) { mutableStateOf(state.quality) }
     var testUrlInput by remember { mutableStateOf("") }
+    var controlActionInput by remember { mutableStateOf("") }
 
     val badgeText = when {
         !state.enabled -> "Disabled"
         state.isChecking -> "Checking…"
-        state.isConnected == true -> "Connected (${state.files.size})"
+        state.isConnected == true -> state.serverStatus?.take(20)?.ifBlank { null } ?: "Connected"
         state.isConnected == false -> "Offline"
         else -> "Ready"
     }
@@ -98,11 +125,12 @@ fun ClipFetchSettingsCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ClipFetch Auto-Downloader",
+                        text = "ClipFetch API Control",
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        text = "Sends YouTube videos & Shorts to ${state.baseUrl}/api/v1/youtube",
+                        text = "${state.baseUrl}/api/v1" +
+                            if (state.hasApiKey) " • Key saved" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -117,9 +145,19 @@ fun ClipFetchSettingsCard(
                         text = badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = badgeContent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
+            }
+
+            if (!state.serverStatus.isNullOrBlank() && state.isConnected == true) {
+                Text(
+                    text = "Server: ${state.serverStatus} • ${state.jobs.size} job${if (state.jobs.size == 1) "" else "s"} • ${state.files.size} file${if (state.files.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
 
             Row(
@@ -159,6 +197,71 @@ fun ClipFetchSettingsCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("clipfetch_url_input"),
+            )
+
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                singleLine = true,
+                label = { Text("API Control Key (optional)") },
+                placeholder = {
+                    Text(
+                        if (state.hasApiKey && state.maskedApiKey.isNotBlank()) {
+                            "Saved: ${state.maskedApiKey}"
+                        } else {
+                            "Bearer key from ClipFetch"
+                        },
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showApiKey = !showApiKey },
+                            modifier = Modifier.testTag("clipfetch_key_visibility_btn"),
+                        ) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                            )
+                        }
+                        if (state.hasApiKey) {
+                            IconButton(
+                                onClick = {
+                                    apiKeyInput = ""
+                                    onClearApiKey()
+                                },
+                                modifier = Modifier.testTag("clipfetch_clear_key_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = "Clear saved API key",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                },
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                supportingText = {
+                    Text(
+                        text = if (state.hasApiKey) {
+                            "Encrypted on device. Leave blank to keep saved key."
+                        } else {
+                            "Sent only via Authorization: Bearer header (encrypted on device)."
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("clipfetch_api_key_input"),
             )
 
             Text("Format", style = MaterialTheme.typography.labelMedium)
@@ -203,14 +306,16 @@ fun ClipFetchSettingsCard(
                             selectedQuality,
                             state.enabled,
                             state.autoDownloadEnabled,
+                            apiKeyInput.takeIf { it.isNotBlank() },
                         )
+                        apiKeyInput = ""
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("clipfetch_save_btn"),
                 ) {
-                    Text("Save & Test")
+                    Text("Save & Connect")
                 }
                 OutlinedButton(
                     onClick = onRefreshFiles,
@@ -221,28 +326,45 @@ fun ClipFetchSettingsCard(
                     if (state.isChecking) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh ClipFetch files", modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh ClipFetch status, jobs, and files",
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text("Files")
+                    Text("Sync")
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OutlinedTextField(
                     value = testUrlInput,
                     onValueChange = { testUrlInput = it },
                     singleLine = true,
-                    placeholder = { Text("Paste YouTube URL to send to ClipFetch") },
+                    placeholder = { Text("Paste YouTube URL") },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("clipfetch_send_input"),
                 )
+                IconButton(
+                    onClick = {
+                        val u = testUrlInput.trim()
+                        if (u.isNotBlank()) onOpenDeepLink(u)
+                    },
+                    enabled = testUrlInput.isNotBlank(),
+                    modifier = Modifier.testTag("clipfetch_deeplink_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open URL in ClipFetch app via clipfetch://",
+                    )
+                }
                 Button(
                     onClick = {
                         val u = testUrlInput.trim()
@@ -262,8 +384,59 @@ fun ClipFetchSettingsCard(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     } else {
-                        Icon(Icons.Filled.Send, contentDescription = "Send to ClipFetch", modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Send,
+                            contentDescription = "Send to ClipFetch API",
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Text("Remote Control (/api/v1/control)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf("pause" to "Pause", "resume" to "Resume", "cancel" to "Cancel").forEach { (action, label) ->
+                    SuggestionChip(
+                        onClick = { onSendControl(action) },
+                        enabled = state.enabled && !state.isSending,
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("clipfetch_ctrl_$action"),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = controlActionInput,
+                    onValueChange = { controlActionInput = it },
+                    singleLine = true,
+                    placeholder = { Text("Custom control action (e.g. clear)") },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("clipfetch_control_input"),
+                )
+                OutlinedButton(
+                    onClick = {
+                        val a = controlActionInput.trim()
+                        if (a.isNotBlank()) {
+                            onSendControl(a)
+                            controlActionInput = ""
+                        }
+                    },
+                    enabled = state.enabled && controlActionInput.isNotBlank() && !state.isSending,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("clipfetch_control_send_btn"),
+                ) {
+                    Text("Run")
                 }
             }
 
@@ -280,6 +453,70 @@ fun ClipFetchSettingsCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+
+            if (state.jobs.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Text(
+                    text = "Jobs (${state.jobs.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    state.jobs.take(10).forEach { job ->
+                        val isFailed = job.status.contains("fail", ignoreCase = true) ||
+                            job.status.contains("error", ignoreCase = true) ||
+                            !job.error.isNullOrBlank()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = job.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta = listOfNotNull(
+                                    job.status.replaceFirstChar { it.uppercase() },
+                                    job.progress?.let { "$it%" },
+                                ).joinToString(" • ")
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isFailed) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                job.error?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (isFailed) {
+                                IconButton(
+                                    onClick = { onRetryJob(job.id) },
+                                    enabled = state.enabled && !state.isSending,
+                                    modifier = Modifier.testTag("clipfetch_retry_${job.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Replay,
+                                        contentDescription = "Retry job ${job.title}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (state.files.isNotEmpty()) {
@@ -320,13 +557,24 @@ fun ClipFetchSettingsCard(
                                     )
                                 }
                             }
+                            IconButton(
+                                onClick = { onPullFile(file) },
+                                enabled = state.enabled,
+                                modifier = Modifier.testTag("clipfetch_pull_${file.name}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Download ${file.name} into AloneTube",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }
             }
 
             Text(
-                text = "Runs against your local ClipFetch server at http://127.0.0.1:8765 (or an https:// endpoint). If ClipFetch isn’t running, auto-download falls back smoothly to AloneTube’s built-in engine.",
+                text = "Connects to your local ClipFetch API Control server (http://127.0.0.1:8765 or https://) with optional Keystore-encrypted Bearer auth. Tap the open icon to launch a URL via clipfetch://, or pull saved files directly into AloneTube.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

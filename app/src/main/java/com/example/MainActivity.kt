@@ -1647,10 +1647,18 @@ private fun ForgeHubPane(
             onRefreshApifyUsage = { viewModel.refreshApifyUsage(silent = false) },
             onClearApifyToken = viewModel::clearApifyToken,
             onSaveClipFetchConfig = viewModel::saveClipFetchConfig,
+            onClearClipFetchApiKey = viewModel::clearClipFetchApiKey,
             onToggleClipFetchEnabled = viewModel::toggleClipFetchEnabled,
             onToggleClipFetchAuto = viewModel::toggleClipFetchAutoDownload,
             onRefreshClipFetchFiles = { viewModel.refreshClipFetchFiles(silent = false) },
             onSendUrlToClipFetch = viewModel::sendUrlToClipFetch,
+            onSendClipFetchControl = viewModel::sendClipFetchControl,
+            onRetryClipFetchJob = viewModel::retryClipFetchJob,
+            onPullClipFetchFile = { file ->
+                onRequestNotifications()
+                viewModel.pullClipFetchFile(file)
+            },
+            onOpenInClipFetch = { url -> viewModel.openInClipFetchApp(context, url) },
             onSelectProxyProfile = viewModel::selectProxyServer,
             onSaveProxyProfile = viewModel::saveProxyServer,
             onDeleteProxyProfile = viewModel::deleteProxyServer,

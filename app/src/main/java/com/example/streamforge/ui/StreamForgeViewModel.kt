@@ -1,7 +1,9 @@
 package com.example.streamforge.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,6 +30,7 @@ import com.example.streamforge.model.VideoFormat
 import com.example.streamforge.model.VideoInfo
 import com.example.streamforge.model.VideoQualityCap
 import com.example.streamforge.model.DownloadQuality
+import com.example.streamforge.net.ClipFetchFile
 import com.example.streamforge.net.DiscoveredMediaLink
 import com.example.streamforge.net.InnerTube
 import com.example.streamforge.net.ProxyProtocol
@@ -3358,20 +3361,32 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         quality: String,
         enabled: Boolean,
         autoDownload: Boolean,
+        rawApiKey: String? = null,
     ) {
-        val res = clipFetchClient.saveConfig(baseUrl, format, quality, enabled, autoDownload)
+        val res = clipFetchClient.saveConfig(baseUrl, format, quality, enabled, autoDownload, rawApiKey)
         res.onSuccess { cleanUrl ->
             _clipFetchState.value = clipFetchClient.toUiState().copy(
-                statusMessage = "Saved ClipFetch ($cleanUrl) — testing…",
+                statusMessage = "Saved ClipFetch ($cleanUrl) — connecting…",
                 lastError = null,
             )
             _statusBanner.value = "Saved ClipFetch server: $cleanUrl"
             refreshClipFetchFiles(silent = false)
         }.onFailure { err ->
-            val msg = err.localizedMessage ?: "Invalid ClipFetch URL"
+            val msg = err.localizedMessage ?: "Invalid ClipFetch configuration"
             _clipFetchState.value = _clipFetchState.value.copy(lastError = msg, statusMessage = null)
             _statusBanner.value = msg
         }
+    }
+
+    fun clearClipFetchApiKey() {
+        clipFetchClient.clearApiKey()
+        _clipFetchState.value = _clipFetchState.value.copy(
+            hasApiKey = false,
+            maskedApiKey = "",
+            statusMessage = "Cleared saved API Control Key",
+            lastError = null,
+        )
+        _statusBanner.value = "ClipFetch API key cleared"
     }
 
     fun toggleClipFetchEnabled(enabled: Boolean) {
@@ -3397,30 +3412,47 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         if (!clipFetchClient.isEnabled()) return
         viewModelScope.launch {
             _clipFetchState.value = _clipFetchState.value.copy(isChecking = true, lastError = null)
-            clipFetchClient.listFiles()
-                .onSuccess { files ->
-                    _clipFetchState.value = _clipFetchState.value.copy(
-                        isChecking = false,
-                        isConnected = true,
-                        files = files,
-                        statusMessage = "Connected • ${files.size} saved file${if (files.size == 1) "" else "s"}",
-                        lastError = null,
-                    )
-                    if (!silent) {
-                        _statusBanner.value = "ClipFetch connected (${files.size} files)"
-                    }
+            val statusRes = clipFetchClient.getStatus()
+            val jobsRes = clipFetchClient.listJobs()
+            val filesRes = clipFetchClient.listFiles()
+
+            val anySuccess = statusRes.isSuccess || jobsRes.isSuccess || filesRes.isSuccess
+            if (anySuccess) {
+                val statusText = statusRes.getOrNull()?.summary ?: _clipFetchState.value.serverStatus ?: "Online"
+                val jobs = jobsRes.getOrNull() ?: _clipFetchState.value.jobs
+                val files = filesRes.getOrNull() ?: _clipFetchState.value.files
+                val authErr = listOfNotNull(
+                    statusRes.exceptionOrNull(),
+                    jobsRes.exceptionOrNull(),
+                    filesRes.exceptionOrNull(),
+                ).firstOrNull { it.message?.contains("HTTP 401") == true || it.message?.contains("HTTP 403") == true }
+                _clipFetchState.value = _clipFetchState.value.copy(
+                    isChecking = false,
+                    isConnected = true,
+                    serverStatus = statusText,
+                    jobs = jobs,
+                    files = files,
+                    statusMessage = "Connected • ${jobs.size} job${if (jobs.size == 1) "" else "s"} • ${files.size} file${if (files.size == 1) "" else "s"}",
+                    lastError = authErr?.localizedMessage,
+                )
+                if (!silent) {
+                    _statusBanner.value = "ClipFetch synced ($statusText)"
                 }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "Could not reach ${clipFetchClient.getBaseUrl()}"
-                    _clipFetchState.value = _clipFetchState.value.copy(
-                        isChecking = false,
-                        isConnected = false,
-                        lastError = "Offline: $msg",
-                    )
-                    if (!silent) {
-                        _statusBanner.value = "ClipFetch offline — check ${clipFetchClient.getBaseUrl()}"
-                    }
+            } else {
+                val err = statusRes.exceptionOrNull()
+                    ?: filesRes.exceptionOrNull()
+                    ?: jobsRes.exceptionOrNull()
+                val msg = err?.localizedMessage ?: "Could not reach ${clipFetchClient.getBaseUrl()}"
+                _clipFetchState.value = _clipFetchState.value.copy(
+                    isChecking = false,
+                    isConnected = false,
+                    serverStatus = null,
+                    lastError = "Offline: $msg",
+                )
+                if (!silent) {
+                    _statusBanner.value = "ClipFetch offline — check ${clipFetchClient.getBaseUrl()}"
                 }
+            }
         }
     }
 
@@ -3453,6 +3485,108 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
                     )
                     _statusBanner.value = msg
                 }
+        }
+    }
+
+    fun sendClipFetchControl(action: String) {
+        val cleanAction = action.trim()
+        if (cleanAction.isEmpty()) return
+        viewModelScope.launch {
+            _clipFetchState.value = _clipFetchState.value.copy(isSending = true, lastError = null)
+            clipFetchClient.sendControl(cleanAction)
+                .onSuccess { msg ->
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        isConnected = true,
+                        statusMessage = msg,
+                        lastError = null,
+                    )
+                    _statusBanner.value = msg
+                    refreshClipFetchFiles(silent = true)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Control action failed"
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        lastError = msg,
+                    )
+                    _statusBanner.value = msg
+                }
+        }
+    }
+
+    fun retryClipFetchJob(jobId: String) {
+        viewModelScope.launch {
+            _clipFetchState.value = _clipFetchState.value.copy(isSending = true, lastError = null)
+            clipFetchClient.retryJob(jobId)
+                .onSuccess { msg ->
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        isConnected = true,
+                        statusMessage = msg,
+                        lastError = null,
+                    )
+                    _statusBanner.value = msg
+                    refreshClipFetchFiles(silent = true)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Could not retry job"
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        lastError = msg,
+                    )
+                    _statusBanner.value = msg
+                }
+        }
+    }
+
+    fun pullClipFetchFile(file: ClipFetchFile) {
+        val url = clipFetchClient.buildFileDownloadUrl(file)
+        if (url == null) {
+            _statusBanner.value = "Invalid ClipFetch file URL"
+            return
+        }
+        val prefs = preferences.value
+        val effectiveSaf = if (prefs.autoDownloadStorageMode == com.example.streamforge.model.StorageMode.CUSTOM) {
+            prefs.customDownloadFolderUri?.let { Uri.parse(it) }
+        } else null
+        val item = downloadManager.enqueue(
+            rawUrl = url,
+            title = file.name,
+            safTreeUri = effectiveSaf,
+            qualityLabel = "ClipFetch",
+            sourceUrl = url,
+            authorizationHeader = clipFetchClient.getAuthorizationHeader(),
+        )
+        _statusBanner.value = if (item != null) {
+            "Pulling from ClipFetch: ${file.name}"
+        } else {
+            "Could not start download for ${file.name}"
+        }
+    }
+
+    fun openInClipFetchApp(context: Context, rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!SourceDetector.isSafeWebUrl(trimmed)) {
+            _statusBanner.value = "Enter a valid YouTube URL"
+            return
+        }
+        val normalized = SourceDetector.detect(trimmed).videoId?.let { "https://youtu.be/$it" } ?: trimmed
+        val deepLink = Uri.Builder()
+            .scheme("clipfetch")
+            .authority("download")
+            .appendQueryParameter("url", normalized)
+            .appendQueryParameter("format", clipFetchClient.getFormat())
+            .appendQueryParameter("quality", clipFetchClient.getQuality())
+            .build()
+        val intent = Intent(Intent.ACTION_VIEW, deepLink).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+            _statusBanner.value = "Opened in ClipFetch"
+        } catch (_: ActivityNotFoundException) {
+            _statusBanner.value = "ClipFetch app isn’t installed or clipfetch:// is disabled"
+        } catch (err: Exception) {
+            _statusBanner.value = err.localizedMessage ?: "Could not open ClipFetch link"
         }
     }
 
