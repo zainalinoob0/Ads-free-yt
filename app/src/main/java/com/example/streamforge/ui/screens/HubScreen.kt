@@ -127,6 +127,7 @@ fun HubScreen(
     lastHookLog: String?,
     extensionTestResult: String?,
     apifyState: ApifyUiState,
+    clipFetchState: com.example.streamforge.net.ClipFetchUiState,
     proxyState: ProxyUiState,
     batchQueryState: BatchQueryUiState,
     discoveredSiteMedia: List<DiscoveredMediaLink>,
@@ -182,6 +183,11 @@ fun HubScreen(
     onToggleApifyAutoFallback: (Boolean) -> Unit,
     onRefreshApifyUsage: () -> Unit,
     onClearApifyToken: () -> Unit,
+    onSaveClipFetchConfig: (baseUrl: String, format: String, quality: String, enabled: Boolean, autoDownload: Boolean) -> Unit,
+    onToggleClipFetchEnabled: (Boolean) -> Unit,
+    onToggleClipFetchAuto: (Boolean) -> Unit,
+    onRefreshClipFetchFiles: () -> Unit,
+    onSendUrlToClipFetch: (String) -> Unit,
     onSelectProxyProfile: (String?) -> Unit,
     onSaveProxyProfile: (
         existingId: String?,
@@ -428,6 +434,7 @@ fun HubScreen(
             HubSubTab.DOWNLOADS -> DownloadsSection(
                 downloads = downloads,
                 apifyState = apifyState,
+                clipFetchState = clipFetchState,
                 proxyState = proxyState,
                 batchQueryState = batchQueryState,
                 discoveredSiteMedia = discoveredSiteMedia,
@@ -443,6 +450,11 @@ fun HubScreen(
                 onToggleApifyAutoFallback = onToggleApifyAutoFallback,
                 onRefreshApifyUsage = onRefreshApifyUsage,
                 onClearApifyToken = onClearApifyToken,
+                onSaveClipFetchConfig = onSaveClipFetchConfig,
+                onToggleClipFetchEnabled = onToggleClipFetchEnabled,
+                onToggleClipFetchAuto = onToggleClipFetchAuto,
+                onRefreshClipFetchFiles = onRefreshClipFetchFiles,
+                onSendUrlToClipFetch = onSendUrlToClipFetch,
                 onSelectProxyProfile = onSelectProxyProfile,
                 onSaveProxyProfile = onSaveProxyProfile,
                 onDeleteProxyProfile = onDeleteProxyProfile,
@@ -1046,6 +1058,7 @@ private fun PluginsSection(
 private fun DownloadsSection(
     downloads: List<DownloadItem>,
     apifyState: ApifyUiState,
+    clipFetchState: com.example.streamforge.net.ClipFetchUiState,
     proxyState: ProxyUiState,
     batchQueryState: BatchQueryUiState,
     discoveredSiteMedia: List<DiscoveredMediaLink>,
@@ -1061,6 +1074,11 @@ private fun DownloadsSection(
     onToggleApifyAutoFallback: (Boolean) -> Unit,
     onRefreshApifyUsage: () -> Unit,
     onClearApifyToken: () -> Unit,
+    onSaveClipFetchConfig: (baseUrl: String, format: String, quality: String, enabled: Boolean, autoDownload: Boolean) -> Unit,
+    onToggleClipFetchEnabled: (Boolean) -> Unit,
+    onToggleClipFetchAuto: (Boolean) -> Unit,
+    onRefreshClipFetchFiles: () -> Unit,
+    onSendUrlToClipFetch: (String) -> Unit,
     onSelectProxyProfile: (String?) -> Unit,
     onSaveProxyProfile: (
         existingId: String?,
@@ -1451,6 +1469,17 @@ private fun DownloadsSection(
                 onToggleSubtitles = onToggleAutoSubtitles,
                 onDownloadSelected = onDownloadBatchSelection,
                 onDismissDialog = onDismissBatchDialog,
+            )
+        }
+
+        item {
+            ClipFetchSettingsCard(
+                state = clipFetchState,
+                onSaveConfig = onSaveClipFetchConfig,
+                onToggleEnabled = onToggleClipFetchEnabled,
+                onToggleAutoDownload = onToggleClipFetchAuto,
+                onRefreshFiles = onRefreshClipFetchFiles,
+                onSendTestUrl = onSendUrlToClipFetch,
             )
         }
 

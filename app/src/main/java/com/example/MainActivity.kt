@@ -1523,6 +1523,7 @@ private fun ForgeHubPane(
     val lastHookLog by viewModel.lastHookLog.collectAsStateWithLifecycle()
     val extensionTestResult by viewModel.extensionTestResult.collectAsStateWithLifecycle()
     val apifyState by viewModel.apifyState.collectAsStateWithLifecycle()
+    val clipFetchState by viewModel.clipFetchState.collectAsStateWithLifecycle()
     val proxyState by viewModel.proxyState.collectAsStateWithLifecycle()
     val batchQueryState by viewModel.batchQueryState.collectAsStateWithLifecycle()
     val discoveredSiteMedia by viewModel.discoveredSiteMedia.collectAsStateWithLifecycle()
@@ -1558,6 +1559,7 @@ private fun ForgeHubPane(
             lastHookLog = lastHookLog,
             extensionTestResult = extensionTestResult,
             apifyState = apifyState,
+            clipFetchState = clipFetchState,
             proxyState = proxyState,
             batchQueryState = batchQueryState,
             discoveredSiteMedia = discoveredSiteMedia,
@@ -1644,6 +1646,11 @@ private fun ForgeHubPane(
             onToggleApifyAutoFallback = viewModel::toggleApifyAutoFallback,
             onRefreshApifyUsage = { viewModel.refreshApifyUsage(silent = false) },
             onClearApifyToken = viewModel::clearApifyToken,
+            onSaveClipFetchConfig = viewModel::saveClipFetchConfig,
+            onToggleClipFetchEnabled = viewModel::toggleClipFetchEnabled,
+            onToggleClipFetchAuto = viewModel::toggleClipFetchAutoDownload,
+            onRefreshClipFetchFiles = { viewModel.refreshClipFetchFiles(silent = false) },
+            onSendUrlToClipFetch = viewModel::sendUrlToClipFetch,
             onSelectProxyProfile = viewModel::selectProxyServer,
             onSaveProxyProfile = viewModel::saveProxyServer,
             onDeleteProxyProfile = viewModel::deleteProxyServer,

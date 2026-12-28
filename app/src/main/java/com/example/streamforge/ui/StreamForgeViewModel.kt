@@ -103,6 +103,7 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val googleAuth = app.googleAuth
     private val prefsStore = app.preferencesStore
     private val apifyClient = app.apifyClient
+    private val clipFetchClient = app.clipFetchClient
     private val proxyManager = app.proxyConfigManager
     private val universalExtractor = app.universalMediaExtractor
     private val apifyRunSemaphore = Semaphore(1)
@@ -117,6 +118,9 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         ),
     )
     val apifyState: StateFlow<ApifyUiState> = _apifyState.asStateFlow()
+
+    private val _clipFetchState = MutableStateFlow(clipFetchClient.toUiState())
+    val clipFetchState: StateFlow<com.example.streamforge.net.ClipFetchUiState> = _clipFetchState.asStateFlow()
 
     private val _proxyState = MutableStateFlow(
         ProxyUiState(
@@ -825,13 +829,46 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
         val detectedUrl = SourceDetector.detect(trimmedUrl)
         // Never hand a raw YouTube watch/shorts HTML page to OkHttp as if it were an .mp4 file
         if (detectedUrl.type == SourceType.YOUTUBE && !trimmedUrl.contains("googlevideo.com/", ignoreCase = true)) {
+            if (clipFetchClient.isEnabled()) {
+                val clipUrl = detectedUrl.videoId?.let { "https://youtu.be/$it" } ?: trimmedUrl
+                val fmt = if (preferences.value.autoDownloadQuality.audioOnly) "m4a" else clipFetchClient.getFormat()
+                viewModelScope.launch {
+                    _clipFetchState.value = _clipFetchState.value.copy(isSending = true, lastError = null, statusMessage = null)
+                    val res = clipFetchClient.downloadYouTube(clipUrl, formatOverride = fmt, qualityOverride = clipFetchClient.getQuality())
+                    res.onSuccess { out ->
+                        _clipFetchState.value = _clipFetchState.value.copy(
+                            isSending = false,
+                            isConnected = true,
+                            statusMessage = out.message,
+                            lastError = null,
+                        )
+                        _statusBanner.value = out.message
+                        refreshClipFetchFiles(silent = true)
+                    }.onFailure { err ->
+                        _clipFetchState.value = _clipFetchState.value.copy(
+                            isSending = false,
+                            isConnected = false,
+                            lastError = err.localizedMessage ?: "ClipFetch unreachable",
+                        )
+                        val fallbackSite = customDownloadSites.value.firstOrNull { it.useForManual }
+                            ?: customDownloadSites.value.firstOrNull()
+                        if (fallbackSite != null) {
+                            openCustomDownloadSite(fallbackSite, trimmedUrl)
+                            _statusBanner.value = "ClipFetch offline — opened ${fallbackSite.name} with Shields"
+                        } else {
+                            _statusBanner.value = "ClipFetch offline (${clipFetchClient.getBaseUrl()}) — start ClipFetch or add a custom site"
+                        }
+                    }
+                }
+                return
+            }
             val fallbackSite = customDownloadSites.value.firstOrNull { it.useForManual }
                 ?: customDownloadSites.value.firstOrNull()
             if (fallbackSite != null) {
                 openCustomDownloadSite(fallbackSite, trimmedUrl)
                 _statusBanner.value = "YouTube required verification — opened ${fallbackSite.name} with Shields"
             } else {
-                _statusBanner.value = "YouTube blocked direct download — add a custom download site (e.g. SaveFrom) or Apify API"
+                _statusBanner.value = "YouTube blocked direct download — enable ClipFetch, add a custom site, or set Apify API"
             }
             return
         }
@@ -2031,6 +2068,35 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
 
         viewModelScope.launch {
             autoResolveSemaphore.withPermit {
+                if (clipFetchClient.isEnabled() && clipFetchClient.isAutoDownloadEnabled()) {
+                    val clipUrl = "https://youtu.be/$vid"
+                    val fmt = if (prefs.autoDownloadQuality.audioOnly) "m4a" else clipFetchClient.getFormat()
+                    val clipQuality = clipFetchClient.getQuality()
+                    val clipRes = clipFetchClient.downloadYouTube(
+                        videoUrl = clipUrl,
+                        formatOverride = fmt,
+                        qualityOverride = clipQuality,
+                    )
+                    if (clipRes.isSuccess) {
+                        val out = clipRes.getOrNull()
+                        _clipFetchState.value = _clipFetchState.value.copy(
+                            isConnected = true,
+                            statusMessage = out?.message ?: "Sent to ClipFetch",
+                            lastError = null,
+                        )
+                        if (announce) {
+                            _statusBanner.value = out?.message ?: "Auto-sent to ClipFetch: $vid"
+                        }
+                        refreshClipFetchFiles(silent = true)
+                        onFinished?.invoke(AutoFinishOutcome.QUEUED)
+                        return@withPermit
+                    } else {
+                        _clipFetchState.value = _clipFetchState.value.copy(
+                            isConnected = false,
+                            lastError = clipRes.exceptionOrNull()?.localizedMessage ?: "ClipFetch offline — using fallback",
+                        )
+                    }
+                }
                 val result = innerTube.player(vid, includeSponsors = false)
                 result.onSuccess { info ->
                     val titleLower = info.title.trim().lowercase()
@@ -3283,6 +3349,110 @@ class StreamForgeViewModel(application: Application) : AndroidViewModel(applicat
             "Started download: ${item.title}"
         } else {
             "Could not start download for that link"
+        }
+    }
+
+    fun saveClipFetchConfig(
+        baseUrl: String,
+        format: String,
+        quality: String,
+        enabled: Boolean,
+        autoDownload: Boolean,
+    ) {
+        val res = clipFetchClient.saveConfig(baseUrl, format, quality, enabled, autoDownload)
+        res.onSuccess { cleanUrl ->
+            _clipFetchState.value = clipFetchClient.toUiState().copy(
+                statusMessage = "Saved ClipFetch ($cleanUrl) — testing…",
+                lastError = null,
+            )
+            _statusBanner.value = "Saved ClipFetch server: $cleanUrl"
+            refreshClipFetchFiles(silent = false)
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "Invalid ClipFetch URL"
+            _clipFetchState.value = _clipFetchState.value.copy(lastError = msg, statusMessage = null)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun toggleClipFetchEnabled(enabled: Boolean) {
+        clipFetchClient.setEnabled(enabled)
+        _clipFetchState.value = _clipFetchState.value.copy(
+            enabled = enabled,
+            lastError = if (!enabled) null else _clipFetchState.value.lastError,
+        )
+        if (enabled) refreshClipFetchFiles(silent = true)
+    }
+
+    fun toggleClipFetchAutoDownload(enabled: Boolean) {
+        clipFetchClient.setAutoDownloadEnabled(enabled)
+        _clipFetchState.value = _clipFetchState.value.copy(autoDownloadEnabled = enabled)
+        _statusBanner.value = if (enabled) {
+            "ClipFetch auto-download enabled"
+        } else {
+            "ClipFetch auto-download paused"
+        }
+    }
+
+    fun refreshClipFetchFiles(silent: Boolean = false) {
+        if (!clipFetchClient.isEnabled()) return
+        viewModelScope.launch {
+            _clipFetchState.value = _clipFetchState.value.copy(isChecking = true, lastError = null)
+            clipFetchClient.listFiles()
+                .onSuccess { files ->
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isChecking = false,
+                        isConnected = true,
+                        files = files,
+                        statusMessage = "Connected • ${files.size} saved file${if (files.size == 1) "" else "s"}",
+                        lastError = null,
+                    )
+                    if (!silent) {
+                        _statusBanner.value = "ClipFetch connected (${files.size} files)"
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Could not reach ${clipFetchClient.getBaseUrl()}"
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isChecking = false,
+                        isConnected = false,
+                        lastError = "Offline: $msg",
+                    )
+                    if (!silent) {
+                        _statusBanner.value = "ClipFetch offline — check ${clipFetchClient.getBaseUrl()}"
+                    }
+                }
+        }
+    }
+
+    fun sendUrlToClipFetch(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!SourceDetector.isSafeWebUrl(trimmed)) {
+            _statusBanner.value = "Enter a valid YouTube URL"
+            return
+        }
+        val normalized = SourceDetector.detect(trimmed).videoId?.let { "https://youtu.be/$it" } ?: trimmed
+        viewModelScope.launch {
+            _clipFetchState.value = _clipFetchState.value.copy(isSending = true, lastError = null, statusMessage = null)
+            clipFetchClient.downloadYouTube(normalized)
+                .onSuccess { out ->
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        isConnected = true,
+                        statusMessage = out.message,
+                        lastError = null,
+                    )
+                    _statusBanner.value = out.message
+                    refreshClipFetchFiles(silent = true)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "ClipFetch request failed"
+                    _clipFetchState.value = _clipFetchState.value.copy(
+                        isSending = false,
+                        isConnected = false,
+                        lastError = msg,
+                    )
+                    _statusBanner.value = msg
+                }
         }
     }
 

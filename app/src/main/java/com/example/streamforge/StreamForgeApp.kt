@@ -6,6 +6,7 @@ import com.example.streamforge.data.PreferencesStore
 import com.example.streamforge.download.DownloadManager
 import com.example.streamforge.net.AdBlockInterceptor
 import com.example.streamforge.net.ApifyDownloaderClient
+import com.example.streamforge.net.ClipFetchClient
 import com.example.streamforge.net.InnerTube
 import com.example.streamforge.net.ProxyConfigManager
 import com.example.streamforge.net.RssFeedClient
@@ -43,6 +44,8 @@ class StreamForgeApp : Application() {
         private set
     lateinit var apifyClient: ApifyDownloaderClient
         private set
+    lateinit var clipFetchClient: ClipFetchClient
+        private set
     lateinit var proxyConfigManager: ProxyConfigManager
         private set
     lateinit var universalMediaExtractor: UniversalMediaExtractor
@@ -71,6 +74,7 @@ class StreamForgeApp : Application() {
         googleAuth = GoogleAuth(this)
         preferencesStore = PreferencesStore(this)
         apifyClient = ApifyDownloaderClient(this, okHttpClient)
+        clipFetchClient = ClipFetchClient(this, okHttpClient)
     }
 
     override fun onTerminate() {
